@@ -85,6 +85,24 @@ const CONFIG = {
     RECHARGE_B_IDLE: 5,
     RECHARGE_B_DOCKED: 14,
   },
+  HUD: {
+    PADDING: 16,
+    TOP_PANEL_Y: 16,
+    TOP_CENTER_W: 360,
+    TOP_CENTER_H: 64,
+    TOP_RIGHT_W: 212,
+    TOP_RIGHT_H: 76,
+    FONT_TITLE: "700 13px 'Segoe UI', system-ui, sans-serif",
+    FONT_MONO: "600 11px 'Consolas', 'Courier New', monospace",
+    FONT_SMALL: "600 9.5px 'Consolas', 'Courier New', monospace",
+    FONT_HINT: "600 10px 'Consolas', 'Courier New', monospace",
+    LEVEL_NAMES: {
+      1: "ABYSSAL VENT ARRAY",
+      2: "CRUSHING GRADIENT",
+    },
+    OBJECTIVE_TEXT: "Unlock all vents",
+    CONTROLS_HINT: "←/→ Move · 2×←/→ Dash · Space Node 1 · Shift Node 2 · P Pause · R Restart",
+  },
 };
 
 /* =========================================================
@@ -100,7 +118,10 @@ const state = {
   gameState: GAME_STATES.MENU,
   stateTime: 0,
   time: 0,
+  elapsed: 0,
   level: 1,
+  combo: 0,
+  maxCombo: 0,
   lastTimestamp: 0,
   running: false,
   camera: {
@@ -1008,6 +1029,9 @@ function resetRhythm() {
   state.rhythm.activeVentIndex = rig.currentVent;
   state.rhythm.popups = [];
   state.rhythm.stats = { perfect: 0, good: 0, miss: 0 };
+  state.combo = 0;
+  state.maxCombo = 0;
+  state.elapsed = 0;
   state.shake = 0;
 }
 
@@ -1040,6 +1064,7 @@ function judgePulse(chamberIndex) {
   // Prevent double-scoring the same beat
   if (nearestBeat === lock.lastScoredBeat && absDiff <= CONFIG.RHYTHM.GOOD_WINDOW_BEATS) {
     state.rhythm.stats.miss += 1;
+    state.combo = 0;
     state.rhythm.hitFlash = 1;
     state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
     resetVentLockProgress(vent, true);
@@ -1056,6 +1081,7 @@ function judgePulse(chamberIndex) {
 
   if (timingGrade === "MISS") {
     state.rhythm.stats.miss += 1;
+    state.combo = 0;
     state.rhythm.hitFlash = 1;
     state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
     resetVentLockProgress(vent, true);
@@ -1076,6 +1102,7 @@ function judgePulse(chamberIndex) {
 
   if (chamberIndex !== expectedChamber) {
     state.rhythm.stats.miss += 1;
+    state.combo = 0;
     state.rhythm.hitFlash = 1;
     state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
     resetVentLockProgress(vent, true);
@@ -1085,6 +1112,10 @@ function judgePulse(chamberIndex) {
 
   // Valid hit matching both beat window and chamber node
   lock.lastScoredBeat = nearestBeat;
+  state.combo += 1;
+  if (state.combo > state.maxCombo) {
+    state.maxCombo = state.combo;
+  }
   const color = timingGrade === "PERFECT" ? "#6effcc" : "#5ef8ff";
   state.rhythm.hitFlash = 1;
   state.rhythm.hitFlashColor = color;
@@ -1299,6 +1330,9 @@ function update(dt) {
   }
 
   state.time += dt;
+  if (state.gameState === GAME_STATES.PLAYING) {
+    state.elapsed += dt;
+  }
   updateEnvironment(dt);
   updateVents(dt);
   updateRig(dt);
@@ -1446,20 +1480,149 @@ function renderDebugOverlay() {
 
   const boxW = 178;
   const x = CONFIG.WIDTH - boxW - 12;
+  const y = 104;
   ctx.save();
   ctx.fillStyle = "rgba(2, 10, 22, 0.82)";
   ctx.strokeStyle = "rgba(76, 230, 255, 0.45)";
   ctx.lineWidth = 1;
-  ctx.fillRect(x, 12, boxW, 64);
-  ctx.strokeRect(x, 12, boxW, 64);
+  ctx.fillRect(x, y, boxW, 64);
+  ctx.strokeRect(x, y, boxW, 64);
 
   ctx.fillStyle = CONFIG.COLORS.accent;
   ctx.font = "600 12px 'Consolas', 'Courier New', monospace";
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillText(`FPS   : ${state.debug.fps}`, x + 10, 20);
-  ctx.fillText(`DT    : ${state.debug.dtMs.toFixed(1)} ms`, x + 10, 37);
-  ctx.fillText(`STATE : ${state.gameState}`, x + 10, 54);
+  ctx.fillText(`FPS   : ${state.debug.fps}`, x + 10, y + 8);
+  ctx.fillText(`DT    : ${state.debug.dtMs.toFixed(1)} ms`, x + 10, y + 25);
+  ctx.fillText(`STATE : ${state.gameState}`, x + 10, y + 42);
+  ctx.restore();
+}
+
+function formatTimer(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function renderGameHud() {
+  if (state.gameState !== GAME_STATES.PLAYING && state.gameState !== GAME_STATES.PAUSED) {
+    return;
+  }
+
+  const hcfg = CONFIG.HUD;
+  const totalLocks = state.vents.length;
+  const openLocks = state.vents.filter((v) => v.unlocked).length;
+  const levelName = hcfg.LEVEL_NAMES[state.level] || `SECTOR ${state.level}`;
+
+  ctx.save();
+
+  // Top-center mission & objective panel
+  const cw = hcfg.TOP_CENTER_W;
+  const ch = hcfg.TOP_CENTER_H;
+  const cx = (CONFIG.WIDTH - cw) * 0.5;
+  const cy = hcfg.TOP_PANEL_Y;
+
+  const cGrad = ctx.createLinearGradient(0, cy, 0, cy + ch);
+  cGrad.addColorStop(0, "rgba(6, 20, 38, 0.88)");
+  cGrad.addColorStop(1, "rgba(2, 9, 18, 0.94)");
+  ctx.fillStyle = cGrad;
+  ctx.strokeStyle = "rgba(76, 230, 255, 0.34)";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(cx, cy, cw, ch, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = "#e4f4ff";
+  ctx.font = hcfg.FONT_TITLE;
+  ctx.fillText(`LVL ${state.level} · ${levelName}`, cx + cw * 0.5, cy + 9);
+
+  ctx.fillStyle = "rgba(130, 218, 255, 0.82)";
+  ctx.font = hcfg.FONT_SMALL;
+  ctx.fillText(`OBJECTIVE: ${hcfg.OBJECTIVE_TEXT.toUpperCase()}`, cx + cw * 0.5, cy + 27);
+
+  ctx.fillStyle = openLocks === totalLocks ? "#6effa0" : "#ffd38a";
+  ctx.font = hcfg.FONT_MONO;
+  ctx.fillText(
+    `LOCKS ${openLocks}/${totalLocks}   ·   TIME ${formatTimer(state.elapsed)}`,
+    cx + cw * 0.5,
+    cy + 43
+  );
+
+  // Top-right telemetry panel (Hull Integrity + Beat/Combo)
+  const rw = hcfg.TOP_RIGHT_W;
+  const rh = hcfg.TOP_RIGHT_H;
+  const rx = CONFIG.WIDTH - rw - hcfg.PADDING;
+  const ry = hcfg.TOP_PANEL_Y;
+
+  const rGrad = ctx.createLinearGradient(0, ry, 0, ry + rh);
+  rGrad.addColorStop(0, "rgba(6, 20, 38, 0.88)");
+  rGrad.addColorStop(1, "rgba(2, 9, 18, 0.94)");
+  ctx.fillStyle = rGrad;
+  ctx.strokeStyle = "rgba(76, 230, 255, 0.34)";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(rx, ry, rw, rh, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  // Hull integrity bar
+  const hullRatio = Math.max(0, Math.min(1, rig.hull / CONFIG.RIG.MAX_HULL));
+  const barX = rx + 14;
+  const barW = rw - 28;
+  const barY = ry + 26;
+  const barH = 10;
+
+  ctx.textAlign = "left";
+  ctx.textBaseline = "bottom";
+  ctx.font = hcfg.FONT_SMALL;
+  ctx.fillStyle = "#b8dcf7";
+  ctx.fillText("HULL INTEGRITY", barX, barY - 4);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = hullRatio < 0.3 ? "#ff6b7d" : "#d9eeff";
+  ctx.fillText(`${Math.round(rig.hull)}%`, barX + barW, barY - 4);
+
+  ctx.fillStyle = "rgba(3, 10, 20, 0.92)";
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 3);
+  ctx.fill();
+
+  if (hullRatio > 0.01) {
+    ctx.fillStyle = getBatteryColor(hullRatio);
+    ctx.beginPath();
+    ctx.roundRect(barX + 1, barY + 1, (barW - 2) * hullRatio, barH - 2, 2);
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = "rgba(92, 168, 224, 0.35)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 3);
+  ctx.stroke();
+
+  // Current beat & combo readout
+  const beatNum = Math.floor(Math.max(0, state.rhythm.beat)) + 1;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.font = hcfg.FONT_MONO;
+  ctx.fillStyle = "#8ce9ff";
+  ctx.fillText(`BEAT ${beatNum}`, barX, ry + 48);
+
+  ctx.textAlign = "right";
+  ctx.fillStyle = state.combo >= 4 ? "#6effa0" : state.combo > 0 ? "#ffd38a" : "#8cb4d6";
+  ctx.fillText(`COMBO ×${state.combo}`, barX + barW, ry + 48);
+
+  // Bottom control hints strip
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  ctx.font = hcfg.FONT_HINT;
+  ctx.fillStyle = "rgba(182, 220, 248, 0.58)";
+  ctx.fillText(hcfg.CONTROLS_HINT, CONFIG.WIDTH * 0.5, CONFIG.HEIGHT - 3);
+
   ctx.restore();
 }
 
@@ -2810,6 +2973,7 @@ function render() {
   ctx.restore();
   renderLockOpenBanner();
   renderBatteryHud();
+  renderGameHud();
   renderStateView();
   renderDebugOverlay();
 }
