@@ -1235,27 +1235,131 @@ function renderRigBallastTank(x, y) {
   ctx.restore();
 }
 
-function renderRig() {
-  const bob = Math.sin(state.time * 2.4) * 5;
-  const rx = rig.x;
-  const ry = rig.y + bob;
+function renderRigThrusters(rx, ry) {
+  if (rig.thrusterBurst <= 0.02) return;
 
   ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+
+  const intensity = rig.thrusterBurst;
+
+  if (rig.travelling && Math.abs(rig.vx) > 20) {
+    // Side propulsion thruster opposite travel direction
+    const dir = rig.vx > 0 ? -1 : 1;
+    const tx = rx + dir * 28;
+    const ty = ry + 6;
+    const flameLen = 18 + intensity * 26 + Math.sin(state.time * 40) * 6;
+
+    const grad = ctx.createLinearGradient(tx, ty, tx + dir * flameLen, ty);
+    grad.addColorStop(0, `rgba(180, 252, 255, ${(0.75 * intensity).toFixed(3)})`);
+    grad.addColorStop(0.5, `rgba(60, 200, 255, ${(0.42 * intensity).toFixed(3)})`);
+    grad.addColorStop(1, "rgba(20, 110, 180, 0)");
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty - 6);
+    ctx.lineTo(tx + dir * flameLen, ty);
+    ctx.lineTo(tx, ty + 6);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Dual downward alignment thrusters during docking stabilization
+  if (rig.alignTimer > 0) {
+    for (const side of [-1, 1]) {
+      const tx = rx + side * 22;
+      const ty = ry + 42;
+      const len = 14 + intensity * 22 + Math.sin(state.time * 48 + side) * 4;
+      const grad = ctx.createLinearGradient(tx, ty, tx, ty + len);
+      grad.addColorStop(0, `rgba(190, 252, 255, ${(0.7 * intensity).toFixed(3)})`);
+      grad.addColorStop(0.45, `rgba(64, 214, 255, ${(0.35 * intensity).toFixed(3)})`);
+      grad.addColorStop(1, "rgba(20, 120, 180, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(tx - 5, ty);
+      ctx.lineTo(tx + 5, ty);
+      ctx.lineTo(tx, ty + len);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+function renderBallastParticles() {
+  if (rig.ballastParticles.length === 0) return;
+
+  ctx.save();
+  for (const p of rig.ballastParticles) {
+    const t = p.life / p.maxLife;
+    const alpha = (1 - t) * 0.72;
+    ctx.strokeStyle = `rgba(155, 240, 255, ${alpha.toFixed(3)})`;
+    ctx.fillStyle = `rgba(215, 250, 255, ${(alpha * 0.3).toFixed(3)})`;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.radius * (0.75 + t * 0.55), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function renderDockIndicator() {
+  if (state.gameState !== GAME_STATES.PLAYING) return;
+  const activeIdx = rig.travelling ? rig.targetVent : rig.currentVent;
+  const vent = state.vents[activeIdx];
+  if (!vent) return;
+
+  const mouthY = vent.y - vent.height * 0.48;
+  const pulse = 0.5 + 0.5 * Math.sin(state.time * 4.2);
+
+  ctx.save();
+  ctx.strokeStyle = rig.travelling
+    ? `rgba(255, 200, 96, ${(0.35 + pulse * 0.3).toFixed(3)})`
+    : `rgba(88, 240, 255, ${(0.35 + pulse * 0.3).toFixed(3)})`;
+  ctx.lineWidth = 1.6;
+  ctx.setLineDash(rig.travelling ? [5, 5] : []);
+  ctx.beginPath();
+  ctx.ellipse(vent.x, mouthY + 2, vent.width * 0.62 + pulse * 4, 11 + pulse * 2, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function renderRig() {
+  const bob = Math.sin(state.time * 2.4) * 5;
+  const alignBounce =
+    rig.alignTimer > 0
+      ? Math.sin((1 - rig.alignTimer / CONFIG.RIG.ALIGN_DURATION) * Math.PI * 3) *
+        (rig.alignTimer / CONFIG.RIG.ALIGN_DURATION) *
+        5
+      : 0;
+  const rx = rig.x;
+  const ry = rig.y + bob + alignBounce;
+
+  renderDockIndicator();
+  renderBallastParticles();
+
+  ctx.save();
+  ctx.translate(rx, ry);
+  ctx.rotate(rig.tilt);
+
+  renderRigThrusters(0, 0);
 
   // Ballast tank underneath the hull
-  renderRigBallastTank(rx, ry);
+  renderRigBallastTank(0, 0);
 
   // Connecting bridge arms to left and right solenoid chambers
   ctx.strokeStyle = "#3f5f7d";
   ctx.lineWidth = 7;
   ctx.lineCap = "round";
   ctx.beginPath();
-  ctx.moveTo(rx - CONFIG.RIG.CHAMBER_OFFSET_X, ry);
-  ctx.lineTo(rx + CONFIG.RIG.CHAMBER_OFFSET_X, ry);
+  ctx.moveTo(-CONFIG.RIG.CHAMBER_OFFSET_X, 0);
+  ctx.lineTo(CONFIG.RIG.CHAMBER_OFFSET_X, 0);
   ctx.stroke();
 
   // Main Nautilus solenoid hull
-  const hullGrad = ctx.createLinearGradient(rx, ry - 26, rx, ry + 20);
+  const hullGrad = ctx.createLinearGradient(0, -26, 0, 20);
   hullGrad.addColorStop(0, "#5c86a8");
   hullGrad.addColorStop(0.35, "#284966");
   hullGrad.addColorStop(1, "#0d1f30");
@@ -1264,12 +1368,12 @@ function renderRig() {
   ctx.strokeStyle = "#7cb3db";
   ctx.lineWidth = 1.8;
   ctx.beginPath();
-  ctx.moveTo(rx - 28, ry - 10);
-  ctx.lineTo(rx - 14, ry - 24);
-  ctx.lineTo(rx + 14, ry - 24);
-  ctx.lineTo(rx + 28, ry - 10);
-  ctx.lineTo(rx + 24, ry + 14);
-  ctx.lineTo(rx - 24, ry + 14);
+  ctx.moveTo(-28, -10);
+  ctx.lineTo(-14, -24);
+  ctx.lineTo(14, -24);
+  ctx.lineTo(28, -10);
+  ctx.lineTo(24, 14);
+  ctx.lineTo(-24, 14);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
@@ -1277,29 +1381,29 @@ function renderRig() {
   // Top stabilizer fin & antenna
   ctx.fillStyle = "#2b4f6e";
   ctx.beginPath();
-  ctx.moveTo(rx - 8, ry - 24);
-  ctx.lineTo(rx, ry - 36);
-  ctx.lineTo(rx + 8, ry - 24);
+  ctx.moveTo(-8, -24);
+  ctx.lineTo(0, -36);
+  ctx.lineTo(8, -24);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
   // Center viewport dome
-  const domeGrad = ctx.createRadialGradient(rx - 3, ry - 6, 2, rx, ry - 3, 12);
+  const domeGrad = ctx.createRadialGradient(-3, -6, 2, 0, -3, 12);
   domeGrad.addColorStop(0, "#d8f9ff");
   domeGrad.addColorStop(0.45, "#4ce6ff");
   domeGrad.addColorStop(1, "#0f4260");
   ctx.fillStyle = domeGrad;
   ctx.beginPath();
-  ctx.arc(rx, ry - 3, 11, 0, Math.PI * 2);
+  ctx.arc(0, -3, 11, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = "#9ad6f7";
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
   // Left and right solenoid chambers
-  renderRigChamber(rig.chambers[0], rx - CONFIG.RIG.CHAMBER_OFFSET_X, ry + 2);
-  renderRigChamber(rig.chambers[1], rx + CONFIG.RIG.CHAMBER_OFFSET_X, ry + 2);
+  renderRigChamber(rig.chambers[0], -CONFIG.RIG.CHAMBER_OFFSET_X, 2);
+  renderRigChamber(rig.chambers[1], CONFIG.RIG.CHAMBER_OFFSET_X, 2);
 
   ctx.restore();
 }
