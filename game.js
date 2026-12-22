@@ -1462,7 +1462,7 @@ function renderBatteryHud() {
   const panelX = 16;
   const panelY = 16;
   const panelW = 224;
-  const panelH = 74;
+  const panelH = 92;
 
   ctx.save();
 
@@ -1551,6 +1551,39 @@ function renderBatteryHud() {
     ctx.roundRect(barX, g.y, barW, barH, 3);
     ctx.stroke();
   }
+
+  // Dash-ready / cooldown indicator pill
+  const dashReady = rig.dashCooldown <= 0 && rig.batteries.b >= CONFIG.BATTERY.DRAIN_DASH;
+  const cdRatio = Math.max(0, Math.min(1, rig.dashCooldown / CONFIG.RIG.DASH_COOLDOWN));
+  const indY = panelY + 72;
+  ctx.fillStyle = dashReady ? "rgba(92, 255, 198, 0.22)" : "rgba(40, 22, 28, 0.65)";
+  ctx.strokeStyle = dashReady ? "rgba(92, 255, 198, 0.65)" : "rgba(255, 152, 92, 0.45)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(barX, indY, barW, 13, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  if (cdRatio > 0.01) {
+    ctx.fillStyle = "rgba(255, 184, 92, 0.55)";
+    ctx.beginPath();
+    ctx.roundRect(barX + 1, indY + 1, (barW - 2) * (1 - cdRatio), 11, 2);
+    ctx.fill();
+  }
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "700 9px 'Consolas', 'Courier New', monospace";
+  ctx.fillStyle = dashReady ? "#8effda" : "#ffd099";
+  ctx.fillText(
+    dashReady
+      ? "DASH READY  ·  2×←/→ OR SHIFT+CLICK"
+      : rig.dashCooldown > 0
+        ? `DASH COOLING  ${rig.dashCooldown.toFixed(1)}s`
+        : "DASH LOW BATTERY B",
+    barX + barW * 0.5,
+    indY + 6.8
+  );
 
   ctx.restore();
 }
@@ -2067,18 +2100,26 @@ function renderRigThrusters(rx, ry) {
     const dir = rig.vx > 0 ? -1 : 1;
     const tx = rx + dir * 28;
     const ty = ry + 6;
-    const flameLen = 18 + intensity * 26 + Math.sin(state.time * 40) * 6;
+    const flameLen = (rig.dashing ? 58 : 18) + intensity * (rig.dashing ? 42 : 26) + Math.sin(state.time * 48) * (rig.dashing ? 12 : 6);
+    const halfH = rig.dashing ? 11 : 6;
 
     const grad = ctx.createLinearGradient(tx, ty, tx + dir * flameLen, ty);
-    grad.addColorStop(0, `rgba(180, 252, 255, ${(0.75 * intensity).toFixed(3)})`);
-    grad.addColorStop(0.5, `rgba(60, 200, 255, ${(0.42 * intensity).toFixed(3)})`);
-    grad.addColorStop(1, "rgba(20, 110, 180, 0)");
+    if (rig.dashing) {
+      grad.addColorStop(0, "rgba(255, 255, 255, 0.95)");
+      grad.addColorStop(0.28, "rgba(94, 248, 255, 0.85)");
+      grad.addColorStop(0.65, "rgba(255, 184, 92, 0.48)");
+      grad.addColorStop(1, "rgba(20, 110, 180, 0)");
+    } else {
+      grad.addColorStop(0, `rgba(180, 252, 255, ${(0.75 * intensity).toFixed(3)})`);
+      grad.addColorStop(0.5, `rgba(60, 200, 255, ${(0.42 * intensity).toFixed(3)})`);
+      grad.addColorStop(1, "rgba(20, 110, 180, 0)");
+    }
 
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.moveTo(tx, ty - 6);
+    ctx.moveTo(tx, ty - halfH);
     ctx.lineTo(tx + dir * flameLen, ty);
-    ctx.lineTo(tx, ty + 6);
+    ctx.lineTo(tx, ty + halfH);
     ctx.closePath();
     ctx.fill();
   }
@@ -2212,6 +2253,47 @@ function renderPulseEffects() {
   ctx.restore();
 }
 
+function renderDashTrail() {
+  if (rig.dashTrail.length === 0) return;
+
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (const tr of rig.dashTrail) {
+    const t = tr.life / tr.maxLife;
+    const alpha = Math.max(0, (1 - t) * 0.42);
+
+    ctx.save();
+    ctx.translate(tr.x, tr.y);
+    ctx.rotate(tr.tilt);
+    ctx.globalAlpha = alpha;
+
+    // Translucent hull afterimage
+    ctx.fillStyle = "#4ce6ff";
+    ctx.beginPath();
+    ctx.moveTo(-28, -10);
+    ctx.lineTo(-14, -24);
+    ctx.lineTo(14, -24);
+    ctx.lineTo(28, -10);
+    ctx.lineTo(24, 14);
+    ctx.lineTo(-24, 14);
+    ctx.closePath();
+    ctx.fill();
+
+    // Horizontal motion-blur speed lines
+    ctx.strokeStyle = "rgba(180, 252, 255, 0.7)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-46, -6);
+    ctx.lineTo(46, -6);
+    ctx.moveTo(-54, 10);
+    ctx.lineTo(54, 10);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 function renderRig() {
   const bob = Math.sin(state.time * 2.4) * 5;
   const alignBounce =
@@ -2228,6 +2310,7 @@ function renderRig() {
   const ry = rig.y + bob + alignBounce + rig.recoilY;
 
   renderDockIndicator();
+  renderDashTrail();
   renderBallastParticles();
   renderPulseEffects();
 
