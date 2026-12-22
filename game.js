@@ -41,6 +41,15 @@ const CONFIG = {
     { x: 585, y: 550, radius: 44, lockIndex: 2, width: 68, height: 74 },
     { x: 775, y: 558, radius: 44, lockIndex: 3, width: 64, height: 66 },
   ],
+  RIG: {
+    START_X: 480,
+    START_Y: 340,
+    MAX_HULL: 100,
+    CHAMBER_OFFSET_X: 38,
+    CHAMBER_W: 24,
+    CHAMBER_H: 44,
+    COIL_WINDINGS: 6,
+  },
 };
 
 /* =========================================================
@@ -78,7 +87,21 @@ const state = {
     marineSnow: [],
   },
   vents: [],
+  rig: null,
 };
+
+const rig = {
+  x: CONFIG.RIG.START_X,
+  y: CONFIG.RIG.START_Y,
+  vx: 0,
+  targetVent: 0,
+  hull: CONFIG.RIG.MAX_HULL,
+  chambers: [
+    { side: "left", energized: false, glow: 0, plungerExt: 0 },
+    { side: "right", energized: false, glow: 0, plungerExt: 0 },
+  ],
+};
+state.rig = rig;
 
 function setGameState(nextState) {
   if (!Object.values(GAME_STATES).includes(nextState)) {
