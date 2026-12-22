@@ -178,6 +178,8 @@ const rig = {
   batteries: {
     a: CONFIG.BATTERY.START_A, // Pulse Battery
     b: CONFIG.BATTERY.START_B, // Dash Battery
+    displayA: CONFIG.BATTERY.START_A,
+    displayB: CONFIG.BATTERY.START_B,
     noPowerTimer: 0,
     noPowerLabel: "",
   },
@@ -698,6 +700,8 @@ function initRig() {
   rig.batteries = {
     a: CONFIG.BATTERY.START_A,
     b: CONFIG.BATTERY.START_B,
+    displayA: CONFIG.BATTERY.START_A,
+    displayB: CONFIG.BATTERY.START_B,
     noPowerTimer: 0,
     noPowerLabel: "",
   };
@@ -978,6 +982,11 @@ function updateRig(dt) {
     rig.batteries.a = Math.min(CONFIG.BATTERY.MAX, rig.batteries.a + rateA * dt);
     rig.batteries.b = Math.min(CONFIG.BATTERY.MAX, rig.batteries.b + rateB * dt);
   }
+
+  // Smooth visual drain/charge animation values
+  const battEase = Math.min(dt * 8.5, 1);
+  rig.batteries.displayA += (rig.batteries.a - rig.batteries.displayA) * battEase;
+  rig.batteries.displayB += (rig.batteries.b - rig.batteries.displayB) * battEase;
 
   if (rig.batteries.noPowerTimer > 0) {
     rig.batteries.noPowerTimer = Math.max(0, rig.batteries.noPowerTimer - dt);
@@ -1454,6 +1463,38 @@ function renderDebugOverlay() {
   ctx.restore();
 }
 
+function getBatteryColor(ratio) {
+  // Smooth color shift: green (>=0.6) -> amber (0.35) -> red (<=0.15)
+  const r = Math.max(0, Math.min(1, ratio));
+  if (r >= 0.55) {
+    const t = (r - 0.55) / 0.45;
+    const red = Math.round(255 + (78 - 255) * t);
+    const green = Math.round(188 + (242 - 188) * t);
+    const blue = Math.round(64 + (142 - 64) * t);
+    return `rgb(${red}, ${green}, ${blue})`;
+  }
+  const t = Math.max(0, (r - 0.15) / 0.4);
+  const red = 255;
+  const green = Math.round(78 + (188 - 78) * t);
+  const blue = Math.round(92 + (64 - 92) * t);
+  return `rgb(${red}, ${green}, ${blue})`;
+}
+
+function renderChargeArrow(cx, cy, color, phase) {
+  const drift = ((state.time * 2.2 + phase) % 1) * 5;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(cx - 4, cy + 2 - drift * 0.6);
+  ctx.lineTo(cx, cy - 2.5 - drift * 0.6);
+  ctx.lineTo(cx + 4, cy + 2 - drift * 0.6);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function renderBatteryHud() {
   if (state.gameState !== GAME_STATES.PLAYING && state.gameState !== GAME_STATES.PAUSED) {
     return;
@@ -1461,127 +1502,171 @@ function renderBatteryHud() {
 
   const panelX = 16;
   const panelY = 16;
-  const panelW = 224;
-  const panelH = 92;
+  const panelW = 148;
+  const panelH = 152;
 
   ctx.save();
 
   const panelGrad = ctx.createLinearGradient(0, panelY, 0, panelY + panelH);
-  panelGrad.addColorStop(0, "rgba(6, 20, 38, 0.86)");
-  panelGrad.addColorStop(1, "rgba(2, 9, 18, 0.92)");
+  panelGrad.addColorStop(0, "rgba(6, 20, 38, 0.88)");
+  panelGrad.addColorStop(1, "rgba(2, 9, 18, 0.94)");
   ctx.fillStyle = panelGrad;
-  ctx.strokeStyle = "rgba(76, 230, 255, 0.35)";
+  ctx.strokeStyle = "rgba(76, 230, 255, 0.36)";
   ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.roundRect(panelX, panelY, panelW, panelH, 7);
+  ctx.roundRect(panelX, panelY, panelW, panelH, 8);
   ctx.fill();
   ctx.stroke();
 
-  const gauges = [
+  // Header label
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = "rgba(170, 214, 245, 0.72)";
+  ctx.font = "700 9px 'Consolas', 'Courier New', monospace";
+  ctx.fillText("DUAL CELL ARRAY", panelX + panelW * 0.5, panelY + 8);
+
+  const cellCount = 8;
+  const cellW = 36;
+  const cellH = 7;
+  const cellGap = 3;
+  const stackH = cellCount * cellH + (cellCount - 1) * cellGap;
+  const stackTop = panelY + 34;
+
+  const stacks = [
     {
-      label: "BATT A · PULSE",
-      value: rig.batteries.a,
-      minCost: CONFIG.BATTERY.DRAIN_PULSE,
-      color: "#4ce6ff",
-      lowColor: "#ff5c77",
-      y: panelY + 14,
+      tag: "A",
+      sub: "PULSE",
+      actual: rig.batteries.a,
+      display: rig.batteries.displayA,
+      cx: panelX + 42,
+      phase: 0,
     },
     {
-      label: "BATT B · DASH",
-      value: rig.batteries.b,
-      minCost: CONFIG.BATTERY.DRAIN_DASH,
-      color: "#ffb85c",
-      lowColor: "#ff5c77",
-      y: panelY + 46,
+      tag: "B",
+      sub: "DASH",
+      actual: rig.batteries.b,
+      display: rig.batteries.displayB,
+      cx: panelX + 106,
+      phase: 0.45,
     },
   ];
 
-  const barW = 192;
-  const barH = 10;
-  const barX = panelX + 16;
-  const blink = 0.55 + 0.45 * Math.sin(state.time * 10);
+  // Irregular flicker when below 20%
+  const lowFlicker =
+    Math.sin(state.time * 28) * Math.sin(state.time * 13) > -0.15 ? 1 : 0.28;
 
-  for (const g of gauges) {
-    const ratio = Math.max(0, Math.min(1, g.value / CONFIG.BATTERY.MAX));
-    const isLow = g.value < g.minCost;
-    const charging = rig.docked && g.value < CONFIG.BATTERY.MAX;
+  for (const s of stacks) {
+    const actualRatio = Math.max(0, Math.min(1, s.actual / CONFIG.BATTERY.MAX));
+    const displayRatio = Math.max(0, Math.min(1, s.display / CONFIG.BATTERY.MAX));
+    const isCritical = actualRatio < 0.2;
+    const isCharging = s.actual < CONFIG.BATTERY.MAX && state.gameState === GAME_STATES.PLAYING;
+    const fillColor = getBatteryColor(displayRatio);
+    const flickerAlpha = isCritical ? lowFlicker : 1;
 
-    ctx.textAlign = "left";
-    ctx.textBaseline = "bottom";
-    ctx.fillStyle = isLow ? `rgba(255, 92, 119, ${blink.toFixed(3)})` : "#b8dcf7";
-    ctx.font = "600 10px 'Consolas', 'Courier New', monospace";
-    ctx.fillText(g.label, barX, g.y - 2);
+    // Battery cap nub
+    ctx.fillStyle = isCritical ? `rgba(255, 92, 119, ${flickerAlpha})` : "rgba(120, 178, 220, 0.5)";
+    ctx.fillRect(s.cx - 8, stackTop - 6, 16, 4);
 
-    ctx.textAlign = "right";
-    ctx.fillStyle = isLow ? "#ff6b7d" : charging ? "#7affc6" : "#d9eeff";
-    const chargeTag = charging ? " +" : "";
-    ctx.fillText(`${Math.round(g.value)}%${chargeTag}`, barX + barW, g.y - 2);
-
-    // Track
-    ctx.fillStyle = "rgba(4, 12, 22, 0.9)";
-    ctx.beginPath();
-    ctx.roundRect(barX, g.y, barW, barH, 3);
-    ctx.fill();
-
-    // Fill
-    if (ratio > 0.01) {
-      ctx.fillStyle = isLow ? g.lowColor : g.color;
-      ctx.beginPath();
-      ctx.roundRect(barX + 1, g.y + 1, (barW - 2) * ratio, barH - 2, 2);
-      ctx.fill();
-    }
-
-    // Subtle segment ticks
-    ctx.strokeStyle = "rgba(2, 10, 20, 0.65)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let i = 1; i < 4; i++) {
-      const tx = barX + (barW * i) / 4;
-      ctx.moveTo(tx, g.y);
-      ctx.lineTo(tx, g.y + barH);
-    }
-    ctx.stroke();
-
-    // Frame
-    ctx.strokeStyle = isLow
-      ? `rgba(255, 92, 119, ${(0.45 + blink * 0.45).toFixed(3)})`
+    // Outer cell housing frame
+    ctx.fillStyle = "rgba(3, 10, 20, 0.9)";
+    ctx.strokeStyle = isCritical
+      ? `rgba(255, 92, 119, ${(0.45 + 0.5 * flickerAlpha).toFixed(3)})`
       : "rgba(92, 168, 224, 0.35)";
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.roundRect(barX, g.y, barW, barH, 3);
+    ctx.roundRect(s.cx - cellW * 0.5 - 3, stackTop - 2, cellW + 6, stackH + 4, 4);
+    ctx.fill();
     ctx.stroke();
+
+    // Vertical cell stack (bottom-up)
+    for (let i = 0; i < cellCount; i++) {
+      const cellMin = i / cellCount;
+      const cellMax = (i + 1) / cellCount;
+      const cy = stackTop + stackH - (i + 1) * cellH - i * cellGap;
+      const cx = s.cx - cellW * 0.5;
+
+      // Empty cell slot
+      ctx.fillStyle = "rgba(16, 36, 56, 0.55)";
+      ctx.beginPath();
+      ctx.roundRect(cx, cy, cellW, cellH, 1.5);
+      ctx.fill();
+
+      // Smoothly drained trailing cell fraction
+      const displayFill = Math.max(0, Math.min(1, (displayRatio - cellMin) / (cellMax - cellMin)));
+      const actualFill = Math.max(0, Math.min(1, (actualRatio - cellMin) / (cellMax - cellMin)));
+
+      if (displayFill > actualFill + 0.02) {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+        ctx.beginPath();
+        ctx.roundRect(cx, cy, cellW, cellH, 1.5);
+        ctx.fill();
+      }
+
+      if (actualFill > 0.02 || displayFill > 0.02) {
+        const level = Math.max(actualFill, displayFill);
+        ctx.save();
+        ctx.globalAlpha = flickerAlpha * (0.45 + 0.55 * level);
+        ctx.fillStyle = fillColor;
+        ctx.beginPath();
+        ctx.roundRect(cx, cy, cellW, cellH, 1.5);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // Charge arrow when recharging
+    if (isCharging && rig.docked) {
+      renderChargeArrow(s.cx, stackTop - 10, "#7affc6", s.phase);
+    } else if (isCharging) {
+      renderChargeArrow(s.cx, stackTop - 10, "rgba(122, 255, 198, 0.55)", s.phase);
+    }
+
+    // Numeric percent label
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.font = "700 11px 'Consolas', 'Courier New', monospace";
+    ctx.fillStyle = isCritical
+      ? `rgba(255, 92, 119, ${flickerAlpha})`
+      : "#e2f3ff";
+    ctx.fillText(`${Math.round(s.display)}%`, s.cx, stackTop + stackH + 5);
+
+    ctx.font = "600 9px 'Consolas', 'Courier New', monospace";
+    ctx.fillStyle = "#8cb4d6";
+    ctx.fillText(`${s.tag}·${s.sub}`, s.cx, stackTop + stackH + 18);
   }
 
   // Dash-ready / cooldown indicator pill
   const dashReady = rig.dashCooldown <= 0 && rig.batteries.b >= CONFIG.BATTERY.DRAIN_DASH;
   const cdRatio = Math.max(0, Math.min(1, rig.dashCooldown / CONFIG.RIG.DASH_COOLDOWN));
-  const indY = panelY + 72;
+  const indX = panelX + 10;
+  const indW = panelW - 20;
+  const indY = panelY + panelH - 20;
   ctx.fillStyle = dashReady ? "rgba(92, 255, 198, 0.22)" : "rgba(40, 22, 28, 0.65)";
   ctx.strokeStyle = dashReady ? "rgba(92, 255, 198, 0.65)" : "rgba(255, 152, 92, 0.45)";
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.roundRect(barX, indY, barW, 13, 3);
+  ctx.roundRect(indX, indY, indW, 13, 3);
   ctx.fill();
   ctx.stroke();
 
   if (cdRatio > 0.01) {
     ctx.fillStyle = "rgba(255, 184, 92, 0.55)";
     ctx.beginPath();
-    ctx.roundRect(barX + 1, indY + 1, (barW - 2) * (1 - cdRatio), 11, 2);
+    ctx.roundRect(indX + 1, indY + 1, (indW - 2) * (1 - cdRatio), 11, 2);
     ctx.fill();
   }
 
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = "700 9px 'Consolas', 'Courier New', monospace";
+  ctx.font = "700 8.5px 'Consolas', 'Courier New', monospace";
   ctx.fillStyle = dashReady ? "#8effda" : "#ffd099";
   ctx.fillText(
     dashReady
-      ? "DASH READY  ·  2×←/→ OR SHIFT+CLICK"
+      ? "DASH READY"
       : rig.dashCooldown > 0
-        ? `DASH COOLING  ${rig.dashCooldown.toFixed(1)}s`
-        : "DASH LOW BATTERY B",
-    barX + barW * 0.5,
+        ? `COOLING ${rig.dashCooldown.toFixed(1)}s`
+        : "LOW BATT B",
+    indX + indW * 0.5,
     indY + 6.8
   );
 
