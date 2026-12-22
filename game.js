@@ -1121,6 +1121,139 @@ function renderVentBubbles(vent, mouthY) {
   ctx.restore();
 }
 
+function renderVentPinLock(vent, mouthY, shimmer) {
+  const lock = vent.lock;
+  if (!lock) return;
+
+  const pinCount = lock.pins.length;
+  const pinSpacing = 14;
+  const houseW = Math.max(58, pinCount * pinSpacing + 20);
+  const houseH = 30;
+  const cx = vent.x;
+  const cy = mouthY - 30;
+  const open = lock.openProgress;
+  const slideOut = open * (houseW * 0.28);
+
+  ctx.save();
+
+  // Mount struts attaching housing to chimney rim
+  ctx.strokeStyle = lock.unlocked ? "#4fd8b6" : "#44627e";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(cx - houseW * 0.28, mouthY + 2);
+  ctx.lineTo(cx - houseW * 0.28 - slideOut * 0.5, cy + houseH * 0.5 - 2);
+  ctx.moveTo(cx + houseW * 0.28, mouthY + 2);
+  ctx.lineTo(cx + houseW * 0.28 + slideOut * 0.5, cy + houseH * 0.5 - 2);
+  ctx.stroke();
+
+  // Unlock flash bloom when completing the lock
+  if (lock.flash > 0.02 || open > 0.2) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const glowAlpha = Math.max(lock.flash * 0.55, open * 0.22);
+    const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, houseW * 0.85);
+    glow.addColorStop(0, `rgba(92, 255, 206, ${glowAlpha.toFixed(3)})`);
+    glow.addColorStop(1, "rgba(20, 120, 110, 0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(cx, cy, houseW * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Split sliding housing halves (separate on open animation)
+  const halfW = houseW * 0.5;
+  const leftX = cx - halfW - slideOut;
+  const rightX = cx + slideOut;
+  const topY = cy - houseH * 0.5;
+
+  const bodyGrad = ctx.createLinearGradient(0, topY, 0, topY + houseH);
+  if (lock.unlocked) {
+    bodyGrad.addColorStop(0, "#1d524c");
+    bodyGrad.addColorStop(1, "#0a2221");
+  } else {
+    bodyGrad.addColorStop(0, "#243b54");
+    bodyGrad.addColorStop(1, "#0c1928");
+  }
+
+  ctx.fillStyle = bodyGrad;
+  ctx.strokeStyle = lock.unlocked
+    ? `rgba(92, 255, 206, ${(0.65 + shimmer * 0.25).toFixed(3)})`
+    : `rgba(255, 168, 76, ${(0.48 + shimmer * 0.22).toFixed(3)})`;
+  ctx.lineWidth = 1.6;
+
+  // Left jaw
+  ctx.beginPath();
+  ctx.roundRect(leftX, topY, halfW - 1, houseH, [5, 2, 2, 5]);
+  ctx.fill();
+  ctx.stroke();
+
+  // Right jaw
+  ctx.beginPath();
+  ctx.roundRect(rightX + 1, topY, halfW - 1, houseH, [2, 5, 5, 2]);
+  ctx.fill();
+  ctx.stroke();
+
+  // Pins row (3 to 5 pins): retracted (0) or extended (1)
+  const startX = cx - ((pinCount - 1) * pinSpacing) * 0.5;
+  const slotBottomY = cy + 3;
+
+  for (let i = 0; i < pinCount; i++) {
+    const pin = lock.pins[i];
+    const spread = (i - (pinCount - 1) * 0.5) * open * 4;
+    const px = startX + i * pinSpacing + spread;
+    const isTargetHigh = pin.target === 1;
+    const pinH = 6 + pin.ext * 13;
+
+    // Pin slot recess
+    ctx.fillStyle = "rgba(3, 9, 18, 0.85)";
+    ctx.fillRect(px - 4, topY + 3, 8, 15);
+
+    // Pin body
+    const pinColor = lock.unlocked
+      ? "#6effcc"
+      : pin.matched
+        ? "#5ceeff"
+        : pin.ext > 0.5
+          ? "#ffb356"
+          : "#6c89a6";
+
+    ctx.fillStyle = pinColor;
+    ctx.beginPath();
+    ctx.roundRect(px - 3, slotBottomY - pinH, 6, pinH, 2);
+    ctx.fill();
+
+    // Small pin cap highlight
+    ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+    ctx.fillRect(px - 2, slotBottomY - pinH + 1, 4, 2);
+
+    // Target pattern indicator pip along bottom bezel
+    const pipY = topY + houseH - 6.5;
+    ctx.beginPath();
+    ctx.arc(px, pipY, 3, 0, Math.PI * 2);
+    if (isTargetHigh) {
+      ctx.fillStyle = lock.unlocked ? "#6effcc" : "#ffb356";
+      ctx.fill();
+    } else {
+      ctx.fillStyle = "rgba(8, 20, 34, 0.9)";
+      ctx.fill();
+      ctx.strokeStyle = lock.unlocked
+        ? "rgba(110, 255, 204, 0.75)"
+        : "rgba(140, 190, 226, 0.58)";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+  }
+
+  // Status LED dot on top-left corner of housing
+  ctx.fillStyle = lock.unlocked ? "#6effcc" : "#ff8d4d";
+  ctx.beginPath();
+  ctx.arc(leftX + 5, topY + 5, 2.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
 function renderVents() {
   for (const vent of state.vents) {
     const shimmer = 0.5 + 0.5 * Math.sin(state.time * 3.1 + vent.pulsePhase);
@@ -1129,6 +1262,7 @@ function renderVents() {
     renderVentPlume(vent, mouthY, shimmer);
     renderVentBubbles(vent, mouthY);
     renderVentChimney(vent, mouthY, shimmer);
+    renderVentPinLock(vent, mouthY, shimmer);
   }
 }
 
