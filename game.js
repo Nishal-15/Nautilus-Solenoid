@@ -106,6 +106,40 @@ const CONFIG = {
 };
 
 /* =========================================================
+   LEVELS
+   ========================================================= */
+const LEVELS = [
+  {
+    id: 1,
+    name: "ABYSSAL VENT ARRAY",
+    objective: "Unlock all vents",
+    timeLimit: 120,
+    hasDepthGradients: false,
+    bpm: 80,
+    perfectWindow: 0.14,
+    goodWindow: 0.3,
+    hint: "Arrow keys to move, Space to pulse on the beat",
+    battery: {
+      max: 100,
+      startA: 100,
+      startB: 100,
+      drainPulse: 12,
+      drainDash: 18,
+      dashCostPerPx: 0.06,
+      rechargeAIdle: 10,
+      rechargeADocked: 24,
+      rechargeBIdle: 9,
+      rechargeBDocked: 22,
+    },
+    vents: [
+      { x: 240, y: 556, radius: 44, lockIndex: 0, width: 68, height: 72, pattern: [1, 0, 1] },
+      { x: 480, y: 548, radius: 44, lockIndex: 1, width: 72, height: 78, pattern: [1, 1, 0] },
+      { x: 720, y: 556, radius: 44, lockIndex: 2, width: 68, height: 72, pattern: [0, 1, 1] },
+    ],
+  },
+];
+
+/* =========================================================
    CANVAS SETUP
    ========================================================= */
 const canvas = document.getElementById("game");
@@ -119,7 +153,9 @@ const state = {
   stateTime: 0,
   time: 0,
   elapsed: 0,
+  timeRemaining: 120,
   level: 1,
+  levelIndex: 0,
   combo: 0,
   maxCombo: 0,
   lastTimestamp: 0,
@@ -529,9 +565,30 @@ function updateEnvironment(dt) {
 /* =========================================================
    VENTS (SEABED CHIMNEYS + PLUMES + BUBBLES)
    ========================================================= */
-function initVents() {
-  const rng = createSeededRng(5521);
-  state.vents = CONFIG.VENTS.map((cfg) => {
+function getActiveLevel() {
+  return LEVELS[state.levelIndex] || LEVELS[0];
+}
+
+function getBatteryConfig() {
+  const lvl = getActiveLevel();
+  return (lvl && lvl.battery) || {
+    max: CONFIG.BATTERY.MAX,
+    startA: CONFIG.BATTERY.START_A,
+    startB: CONFIG.BATTERY.START_B,
+    drainPulse: CONFIG.BATTERY.DRAIN_PULSE,
+    drainDash: CONFIG.BATTERY.DRAIN_DASH,
+    dashCostPerPx: CONFIG.BATTERY.DASH_COST_PER_PX,
+    rechargeAIdle: CONFIG.BATTERY.RECHARGE_A_IDLE,
+    rechargeADocked: CONFIG.BATTERY.RECHARGE_A_DOCKED,
+    rechargeBIdle: CONFIG.BATTERY.RECHARGE_B_IDLE,
+    rechargeBDocked: CONFIG.BATTERY.RECHARGE_B_DOCKED,
+  };
+}
+
+function initVents(ventConfigs) {
+  const source = ventConfigs || getActiveLevel().vents || CONFIG.VENTS;
+  const rng = createSeededRng(5521 + state.level * 97);
+  state.vents = source.map((cfg) => {
     const bubbles = Array.from({ length: 9 }, () => ({
       offsetX: (rng() - 0.5) * (cfg.width * 0.42),
       offsetY: rng() * 115,
@@ -691,7 +748,9 @@ function updateVents(dt) {
    RIG (CHAMBER-BALLAST SOLENOID)
    ========================================================= */
 function initRig() {
-  rig.x = CONFIG.VENTS[0] ? CONFIG.VENTS[0].x : CONFIG.RIG.START_X;
+  const firstVent = state.vents[0] || getActiveLevel().vents[0] || CONFIG.VENTS[0];
+  const bcfg = getBatteryConfig();
+  rig.x = firstVent ? firstVent.x : CONFIG.RIG.START_X;
   rig.y = CONFIG.RIG.START_Y;
   rig.vx = 0;
   rig.targetVent = 0;
@@ -719,13 +778,35 @@ function initRig() {
   rig.pulseEffects = [];
   rig.recoilY = 0;
   rig.batteries = {
-    a: CONFIG.BATTERY.START_A,
-    b: CONFIG.BATTERY.START_B,
-    displayA: CONFIG.BATTERY.START_A,
-    displayB: CONFIG.BATTERY.START_B,
+    a: bcfg.startA,
+    b: bcfg.startB,
+    displayA: bcfg.startA,
+    displayB: bcfg.startB,
     noPowerTimer: 0,
     noPowerLabel: "",
   };
+}
+
+function loadLevel(index) {
+  const safeIdx = Math.max(0, Math.min(LEVELS.length - 1, index));
+  const lvl = LEVELS[safeIdx];
+  state.levelIndex = safeIdx;
+  state.level = lvl.id;
+  state.elapsed = 0;
+  state.timeRemaining = lvl.timeLimit;
+  state.lockSparks = [];
+  state.lockBanner.timer = 0;
+  state.shake = 0;
+  state.combo = 0;
+  state.maxCombo = 0;
+
+  initVents(lvl.vents);
+  initRig();
+  resetRhythm();
+}
+
+function resetLevel() {
+  loadLevel(state.levelIndex);
 }
 
 function getChamberWorldPos(chamberIndex) {
@@ -748,15 +829,16 @@ function firePulse(chamberIndex) {
   const ch = rig.chambers[chamberIndex];
   if (!ch || ch.cooldown > 0) return false;
 
+  const bcfg = getBatteryConfig();
   // Block pulses when Pulse Battery (A) is insufficient
-  if (rig.batteries.a < CONFIG.BATTERY.DRAIN_PULSE) {
+  if (rig.batteries.a < bcfg.drainPulse) {
     const pos = getChamberWorldPos(chamberIndex);
     ch.cooldown = 0.2;
     triggerNoPowerFizzle("BATT A EMPTY", pos.x, pos.y);
     return false;
   }
 
-  rig.batteries.a = Math.max(0, rig.batteries.a - CONFIG.BATTERY.DRAIN_PULSE);
+  rig.batteries.a = Math.max(0, rig.batteries.a - bcfg.drainPulse);
 
   ch.cooldown = CONFIG.RIG.PULSE_COOLDOWN;
   ch.activeTimer = CONFIG.RIG.PULSE_ACTIVE_DURATION;
@@ -802,7 +884,8 @@ function easeInOutCubic(t) {
 }
 
 function getDashCost(dist) {
-  return Math.max(CONFIG.BATTERY.DRAIN_DASH, Math.round(dist * CONFIG.BATTERY.DASH_COST_PER_PX));
+  const bcfg = getBatteryConfig();
+  return Math.max(bcfg.drainDash, Math.round(dist * bcfg.dashCostPerPx));
 }
 
 function isShiftHeld() {
@@ -834,12 +917,13 @@ function startTravelToVent(ventIndex, isDash) {
     rig.dashTrail = [];
     state.shake = Math.max(state.shake, 4);
   } else {
+    const bcfg = getBatteryConfig();
     // Normal step uses flat Battery B drain
-    if (rig.batteries.b < CONFIG.BATTERY.DRAIN_DASH) {
+    if (rig.batteries.b < bcfg.drainDash) {
       triggerNoPowerFizzle("BATT B EMPTY", rig.x, rig.y + 18);
       return false;
     }
-    rig.batteries.b = Math.max(0, rig.batteries.b - CONFIG.BATTERY.DRAIN_DASH);
+    rig.batteries.b = Math.max(0, rig.batteries.b - bcfg.drainDash);
     rig.dashing = false;
   }
 
@@ -998,10 +1082,11 @@ function updateRig(dt) {
 
   // Dual-battery recharge (slower when idle/travelling, faster when docked)
   if (state.gameState === GAME_STATES.PLAYING) {
-    const rateA = rig.docked ? CONFIG.BATTERY.RECHARGE_A_DOCKED : CONFIG.BATTERY.RECHARGE_A_IDLE;
-    const rateB = rig.docked ? CONFIG.BATTERY.RECHARGE_B_DOCKED : CONFIG.BATTERY.RECHARGE_B_IDLE;
-    rig.batteries.a = Math.min(CONFIG.BATTERY.MAX, rig.batteries.a + rateA * dt);
-    rig.batteries.b = Math.min(CONFIG.BATTERY.MAX, rig.batteries.b + rateB * dt);
+    const bcfg = getBatteryConfig();
+    const rateA = rig.docked ? bcfg.rechargeADocked : bcfg.rechargeAIdle;
+    const rateB = rig.docked ? bcfg.rechargeBDocked : bcfg.rechargeBIdle;
+    rig.batteries.a = Math.min(bcfg.max, rig.batteries.a + rateA * dt);
+    rig.batteries.b = Math.min(bcfg.max, rig.batteries.b + rateB * dt);
   }
 
   // Smooth visual drain/charge animation values
@@ -1018,7 +1103,16 @@ function updateRig(dt) {
    RHYTHM BAR (BPM + BEAT TIMING + METRONOME)
    ========================================================= */
 function getBeatsPerSecond() {
-  return CONFIG.RHYTHM.BPM / 60;
+  const bpm = getActiveLevel().bpm || CONFIG.RHYTHM.BPM;
+  return bpm / 60;
+}
+
+function getTimingWindows() {
+  const lvl = getActiveLevel();
+  return {
+    perfect: lvl.perfectWindow || CONFIG.RHYTHM.PERFECT_WINDOW_BEATS,
+    good: lvl.goodWindow || CONFIG.RHYTHM.GOOD_WINDOW_BEATS,
+  };
 }
 
 function resetRhythm() {
@@ -1061,8 +1155,9 @@ function judgePulse(chamberIndex) {
   const popupX = vent.x;
   const popupY = vent.y - vent.height * 0.48 - 64;
 
+  const windows = getTimingWindows();
   // Prevent double-scoring the same beat
-  if (nearestBeat === lock.lastScoredBeat && absDiff <= CONFIG.RHYTHM.GOOD_WINDOW_BEATS) {
+  if (nearestBeat === lock.lastScoredBeat && absDiff <= windows.good) {
     state.rhythm.stats.miss += 1;
     state.combo = 0;
     state.rhythm.hitFlash = 1;
@@ -1073,9 +1168,9 @@ function judgePulse(chamberIndex) {
   }
 
   let timingGrade = "MISS";
-  if (absDiff <= CONFIG.RHYTHM.PERFECT_WINDOW_BEATS) {
+  if (absDiff <= windows.perfect) {
     timingGrade = "PERFECT";
-  } else if (absDiff <= CONFIG.RHYTHM.GOOD_WINDOW_BEATS) {
+  } else if (absDiff <= windows.good) {
     timingGrade = "GOOD";
   }
 
@@ -1231,7 +1326,7 @@ function handleKeyDown(e) {
         state.gameState === GAME_STATES.LOSE ||
         state.gameState === GAME_STATES.PAUSED)
     ) {
-      initRig();
+      resetLevel();
       setGameState(GAME_STATES.PLAYING);
     } else if (state.gameState === GAME_STATES.PLAYING) {
       if (e.code === "ArrowLeft" || e.code === "KeyA" || e.code === "ArrowRight" || e.code === "KeyD") {
@@ -1332,6 +1427,11 @@ function update(dt) {
   state.time += dt;
   if (state.gameState === GAME_STATES.PLAYING) {
     state.elapsed += dt;
+    state.timeRemaining = Math.max(0, state.timeRemaining - dt);
+    if (state.timeRemaining <= 0) {
+      setGameState(GAME_STATES.LOSE);
+      return;
+    }
   }
   updateEnvironment(dt);
   updateVents(dt);
@@ -1511,9 +1611,10 @@ function renderGameHud() {
   }
 
   const hcfg = CONFIG.HUD;
+  const lvl = getActiveLevel();
   const totalLocks = state.vents.length;
   const openLocks = state.vents.filter((v) => v.unlocked).length;
-  const levelName = hcfg.LEVEL_NAMES[state.level] || `SECTOR ${state.level}`;
+  const levelName = lvl.name || hcfg.LEVEL_NAMES[state.level] || `SECTOR ${state.level}`;
 
   ctx.save();
 
@@ -1544,13 +1645,22 @@ function renderGameHud() {
   ctx.font = hcfg.FONT_SMALL;
   ctx.fillText(`OBJECTIVE: ${hcfg.OBJECTIVE_TEXT.toUpperCase()}`, cx + cw * 0.5, cy + 27);
 
-  ctx.fillStyle = openLocks === totalLocks ? "#6effa0" : "#ffd38a";
+  ctx.fillStyle = openLocks === totalLocks ? "#6effa0" : state.timeRemaining < 20 ? "#ff6b7d" : "#ffd38a";
   ctx.font = hcfg.FONT_MONO;
   ctx.fillText(
-    `LOCKS ${openLocks}/${totalLocks}   ·   TIME ${formatTimer(state.elapsed)}`,
+    `LOCKS ${openLocks}/${totalLocks}   ·   TIME ${formatTimer(state.timeRemaining)}`,
     cx + cw * 0.5,
     cy + 43
   );
+
+  // On-screen level hint banner (e.g. Level 1 tutorial prompt)
+  if (lvl.hint && state.gameState === GAME_STATES.PLAYING) {
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.font = "600 11px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillStyle = "rgba(182, 236, 255, 0.85)";
+    ctx.fillText(lvl.hint, cx + cw * 0.5, cy + ch + 10);
+  }
 
   // Top-right telemetry panel (Hull Integrity + Beat/Combo)
   const rw = hcfg.TOP_RIGHT_W;
@@ -2646,7 +2756,8 @@ function renderRhythmBar() {
   const cy = y + barH * 0.5;
   const hitX = x + barW * CONFIG.RHYTHM.HIT_LINE_RATIO;
   const pixelsPerBeat = (barW * (1 - CONFIG.RHYTHM.HIT_LINE_RATIO)) / CONFIG.RHYTHM.VISIBLE_BEATS_AHEAD;
-  const hitWindowPx = CONFIG.RHYTHM.HIT_WINDOW_BEATS * pixelsPerBeat;
+  const windows = getTimingWindows();
+  const hitWindowPx = windows.good * pixelsPerBeat;
   const beat = state.rhythm.beat;
   const tick = state.rhythm.tickFlash;
 
@@ -2720,7 +2831,7 @@ function renderRhythmBar() {
     ctx.stroke();
 
     const beatVal = pattern[patternIdx];
-    const inWindow = Math.abs(rel) <= CONFIG.RHYTHM.HIT_WINDOW_BEATS;
+    const inWindow = Math.abs(rel) <= windows.good;
 
     if (beatVal === 1) {
       // Required Chamber 1 pulse beat (cyan glowing circle/pill)
@@ -2831,7 +2942,7 @@ function renderRhythmBar() {
   ctx.font = "600 9px 'Consolas', 'Courier New', monospace";
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
-  ctx.fillText(`${CONFIG.RHYTHM.BPM} BPM`, metroX, y + barH - 4);
+  ctx.fillText(`${getActiveLevel().bpm || CONFIG.RHYTHM.BPM} BPM`, metroX, y + barH - 4);
 
   // Small vent lock label above right edge
   ctx.fillStyle = vent.unlocked ? "#6effcc" : "rgba(186, 224, 255, 0.75)";
@@ -3001,9 +3112,7 @@ function loop(timestamp) {
 
 function init() {
   initEnvironment();
-  initVents();
-  initRig();
-  resetRhythm();
+  loadLevel(0);
   bindInput();
   state.running = true;
   requestAnimationFrame(loop);
