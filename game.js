@@ -64,6 +64,8 @@ const CONFIG = {
     BAR_BOTTOM_MARGIN: 18,
     HIT_LINE_RATIO: 0.28, // position from left of bar
     HIT_WINDOW_BEATS: 0.24, // half-width of highlighted zone in beats
+    PERFECT_WINDOW_BEATS: 0.09,
+    GOOD_WINDOW_BEATS: 0.24,
     VISIBLE_BEATS_AHEAD: 4,
     VISIBLE_BEATS_BEHIND: 1.2,
   },
@@ -112,7 +114,14 @@ const state = {
     hitFlash: 0,
     hitFlashColor: "#5ef8ff",
     activeVentIndex: 0,
+    popups: [],
+    stats: {
+      perfect: 0,
+      good: 0,
+      miss: 0,
+    },
   },
+  shake: 0,
 };
 
 const rig = {
@@ -496,12 +505,29 @@ function initVents() {
           matched: false,
         })),
         activePin: 0,
+        lastScoredBeat: -1,
         unlocked: false,
         openProgress: 0,
         flash: 0,
+        buzzTimer: 0,
       },
     };
   });
+}
+
+function resetVentLockProgress(vent, withBuzz) {
+  const lock = vent.lock;
+  if (!lock || lock.unlocked) return;
+  lock.activePin = 0;
+  lock.lastScoredBeat = -1;
+  for (const pin of lock.pins) {
+    pin.state = 0;
+    pin.matched = false;
+  }
+  if (withBuzz) {
+    lock.buzzTimer = 0.28;
+    state.shake = Math.max(state.shake, 5.5);
+  }
 }
 
 function setVentLockUnlocked(vent, unlocked) {
@@ -509,10 +535,13 @@ function setVentLockUnlocked(vent, unlocked) {
   vent.lock.unlocked = unlocked;
   if (unlocked) {
     vent.lock.flash = 1;
+    vent.lock.activePin = vent.lock.pins.length;
     for (const pin of vent.lock.pins) {
       pin.matched = true;
       pin.state = pin.target;
     }
+  } else {
+    resetVentLockProgress(vent, false);
   }
 }
 
@@ -538,6 +567,7 @@ function updateVents(dt) {
       const openTarget = lock.unlocked ? 1 : 0;
       lock.openProgress += (openTarget - lock.openProgress) * Math.min(dt * 4.5, 1);
       lock.flash = Math.max(0, lock.flash - dt * 1.8);
+      lock.buzzTimer = Math.max(0, lock.buzzTimer - dt);
 
       for (const pin of lock.pins) {
         const targetExt = lock.unlocked ? 0 : pin.state;
@@ -545,6 +575,8 @@ function updateVents(dt) {
       }
     }
   }
+
+  state.shake = Math.max(0, state.shake - dt * 22);
 }
 
 /* =========================================================
@@ -617,6 +649,8 @@ function firePulse(chamberIndex) {
     maxRadius: 68,
     bolts,
   });
+
+  judgePulse(chamberIndex);
 
   return true;
 }
@@ -773,6 +807,110 @@ function resetRhythm() {
   state.rhythm.tickFlash = 1;
   state.rhythm.hitFlash = 0;
   state.rhythm.activeVentIndex = rig.currentVent;
+  state.rhythm.popups = [];
+  state.rhythm.stats = { perfect: 0, good: 0, miss: 0 };
+  state.shake = 0;
+}
+
+function spawnJudgementPopup(label, color, x, y, subtext) {
+  state.rhythm.popups.push({
+    label,
+    subtext: subtext || "",
+    color,
+    x,
+    y,
+    life: 0,
+    maxLife: 0.72,
+  });
+}
+
+function judgePulse(chamberIndex) {
+  const vent = state.vents[rig.currentVent];
+  if (!vent || !vent.lock || vent.lock.unlocked) return;
+
+  const lock = vent.lock;
+  const pattern = lock.pattern;
+  const beat = state.rhythm.beat;
+  const nearestBeat = Math.round(beat);
+  const diff = beat - nearestBeat;
+  const absDiff = Math.abs(diff);
+
+  const popupX = vent.x;
+  const popupY = vent.y - vent.height * 0.48 - 64;
+
+  // Prevent double-scoring the same beat
+  if (nearestBeat === lock.lastScoredBeat && absDiff <= CONFIG.RHYTHM.GOOD_WINDOW_BEATS) {
+    state.rhythm.stats.miss += 1;
+    state.rhythm.hitFlash = 1;
+    state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
+    resetVentLockProgress(vent, true);
+    spawnJudgementPopup("MISS", CONFIG.COLORS.danger, popupX, popupY, "DOUBLE HIT");
+    return;
+  }
+
+  let timingGrade = "MISS";
+  if (absDiff <= CONFIG.RHYTHM.PERFECT_WINDOW_BEATS) {
+    timingGrade = "PERFECT";
+  } else if (absDiff <= CONFIG.RHYTHM.GOOD_WINDOW_BEATS) {
+    timingGrade = "GOOD";
+  }
+
+  if (timingGrade === "MISS") {
+    state.rhythm.stats.miss += 1;
+    state.rhythm.hitFlash = 1;
+    state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
+    resetVentLockProgress(vent, true);
+    spawnJudgementPopup(
+      "MISS",
+      CONFIG.COLORS.danger,
+      popupX,
+      popupY,
+      diff < 0 ? "EARLY" : "LATE"
+    );
+    return;
+  }
+
+  // Expected beat value from pattern at nearestBeat
+  const patternIdx = ((nearestBeat % pattern.length) + pattern.length) % pattern.length;
+  const expectedVal = pattern[patternIdx];
+  const expectedChamber = expectedVal === 1 ? 0 : 1; // 1 -> Chamber 1 (left), 0 -> Chamber 2 (right)
+
+  if (chamberIndex !== expectedChamber) {
+    state.rhythm.stats.miss += 1;
+    state.rhythm.hitFlash = 1;
+    state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
+    resetVentLockProgress(vent, true);
+    spawnJudgementPopup("MISS", CONFIG.COLORS.danger, popupX, popupY, "WRONG NODE");
+    return;
+  }
+
+  // Valid hit matching both beat window and chamber node
+  lock.lastScoredBeat = nearestBeat;
+  const color = timingGrade === "PERFECT" ? "#6effcc" : "#5ef8ff";
+  state.rhythm.hitFlash = 1;
+  state.rhythm.hitFlashColor = color;
+  state.rhythm.stats[timingGrade === "PERFECT" ? "perfect" : "good"] += 1;
+
+  // Advance pin-lock sequence
+  const pin = lock.pins[lock.activePin];
+  if (pin) {
+    pin.state = pin.target;
+    pin.matched = true;
+    lock.activePin += 1;
+  }
+
+  spawnJudgementPopup(
+    timingGrade,
+    color,
+    popupX,
+    popupY,
+    `PIN ${lock.activePin}/${pattern.length}`
+  );
+
+  if (lock.activePin >= pattern.length) {
+    setVentLockUnlocked(vent, true);
+    spawnJudgementPopup("UNLOCKED", "#7affd8", popupX, popupY - 26, `VENT 0${vent.lockIndex + 1}`);
+  }
 }
 
 function updateRhythm(dt) {
@@ -797,6 +935,15 @@ function updateRhythm(dt) {
   }
 
   state.rhythm.hitFlash = Math.max(0, state.rhythm.hitFlash - dt * 5);
+
+  for (let i = state.rhythm.popups.length - 1; i >= 0; i--) {
+    const p = state.rhythm.popups[i];
+    p.life += dt;
+    p.y -= 36 * dt;
+    if (p.life >= p.maxLife) {
+      state.rhythm.popups.splice(i, 1);
+    }
+  }
 }
 
 /* =========================================================
