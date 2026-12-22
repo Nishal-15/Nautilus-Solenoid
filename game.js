@@ -1448,6 +1448,21 @@ function renderRigChamber(ch, cx, cy) {
   ctx.fillRect(left - 2, top - 3, w + 4, 6);
   ctx.fillRect(left - 2, top + h - 3, w + 4, 6);
 
+  // Cooldown bar above chamber housing
+  const cdRatio = ch.cooldown / CONFIG.RIG.PULSE_COOLDOWN;
+  const barW = w + 2;
+  const barX = cx - barW * 0.5;
+  const barY = top - 11;
+  ctx.fillStyle = "rgba(5, 14, 26, 0.8)";
+  ctx.fillRect(barX, barY, barW, 4);
+  if (cdRatio > 0.01) {
+    ctx.fillStyle = ch.side === "left" ? "rgba(94, 248, 255, 0.85)" : "rgba(255, 184, 92, 0.85)";
+    ctx.fillRect(barX, barY, barW * (1 - cdRatio), 4);
+  } else {
+    ctx.fillStyle = ch.side === "left" ? "rgba(94, 248, 255, 0.45)" : "rgba(255, 184, 92, 0.45)";
+    ctx.fillRect(barX, barY, barW, 4);
+  }
+
   ctx.restore();
 }
 
@@ -1595,6 +1610,73 @@ function renderDockIndicator() {
   ctx.restore();
 }
 
+function renderPulseEffects() {
+  if (rig.pulseEffects.length === 0) return;
+
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+
+  for (const fx of rig.pulseEffects) {
+    const t = fx.life / fx.maxLife;
+    const inv = 1 - t;
+
+    // Expanding shockwave ring
+    const radius = 10 + (1 - Math.pow(inv, 2.2)) * fx.maxRadius;
+    ctx.strokeStyle =
+      fx.chamberIndex === 0
+        ? `rgba(94, 248, 255, ${(inv * 0.9).toFixed(3)})`
+        : `rgba(255, 192, 92, ${(inv * 0.9).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1, inv * 5);
+    ctx.beginPath();
+    ctx.arc(fx.x, fx.y, radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Inner secondary ring
+    ctx.strokeStyle = `rgba(255, 255, 255, ${(inv * inv * 0.7).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.8, inv * 2.2);
+    ctx.beginPath();
+    ctx.arc(fx.x, fx.y, radius * 0.62, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Electric flash core burst
+    if (t < 0.45) {
+      const flashAlpha = (1 - t / 0.45);
+      const flashGrad = ctx.createRadialGradient(fx.x, fx.y, 2, fx.x, fx.y, 34);
+      flashGrad.addColorStop(0, `rgba(255, 255, 255, ${(flashAlpha * 0.95).toFixed(3)})`);
+      flashGrad.addColorStop(
+        0.4,
+        fx.chamberIndex === 0
+          ? `rgba(94, 248, 255, ${(flashAlpha * 0.65).toFixed(3)})`
+          : `rgba(255, 184, 88, ${(flashAlpha * 0.65).toFixed(3)})`
+      );
+      flashGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = flashGrad;
+      ctx.beginPath();
+      ctx.arc(fx.x, fx.y, 34, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Jagged electric arc bolts
+      ctx.strokeStyle = `rgba(230, 252, 255, ${(flashAlpha * 0.9).toFixed(3)})`;
+      ctx.lineWidth = 1.6;
+      for (const bolt of fx.bolts) {
+        const mx =
+          fx.x + Math.cos(bolt.angle) * (bolt.len * 0.52) + Math.sin(bolt.angle) * bolt.jitter;
+        const my =
+          fx.y + Math.sin(bolt.angle) * (bolt.len * 0.52) - Math.cos(bolt.angle) * bolt.jitter;
+        const ex = fx.x + Math.cos(bolt.angle) * bolt.len;
+        const ey = fx.y + Math.sin(bolt.angle) * bolt.len;
+        ctx.beginPath();
+        ctx.moveTo(fx.x, fx.y);
+        ctx.lineTo(mx, my);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
 function renderRig() {
   const bob = Math.sin(state.time * 2.4) * 5;
   const alignBounce =
@@ -1604,10 +1686,11 @@ function renderRig() {
         5
       : 0;
   const rx = rig.x;
-  const ry = rig.y + bob + alignBounce;
+  const ry = rig.y + bob + alignBounce + rig.recoilY;
 
   renderDockIndicator();
   renderBallastParticles();
+  renderPulseEffects();
 
   ctx.save();
   ctx.translate(rx, ry);
