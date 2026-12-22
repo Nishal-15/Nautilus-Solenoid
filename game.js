@@ -1425,7 +1425,7 @@ function renderVentPinLock(vent, mouthY, shimmer) {
   const pinSpacing = 14;
   const houseW = Math.max(58, pinCount * pinSpacing + 20);
   const houseH = 30;
-  const cx = vent.x;
+  const cx = vent.x + (lock.buzzTimer > 0 ? Math.sin(state.time * 75) * 4.5 * (lock.buzzTimer / 0.28) : 0);
   const cy = mouthY - 30;
   const open = lock.openProgress;
   const slideOut = open * (houseW * 0.28);
@@ -1473,10 +1473,12 @@ function renderVentPinLock(vent, mouthY, shimmer) {
   }
 
   ctx.fillStyle = bodyGrad;
-  ctx.strokeStyle = lock.unlocked
-    ? `rgba(92, 255, 206, ${(0.65 + shimmer * 0.25).toFixed(3)})`
-    : `rgba(255, 168, 76, ${(0.48 + shimmer * 0.22).toFixed(3)})`;
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = lock.buzzTimer > 0
+    ? `rgba(255, 92, 119, ${(0.75 + shimmer * 0.2).toFixed(3)})`
+    : lock.unlocked
+      ? `rgba(92, 255, 206, ${(0.65 + shimmer * 0.25).toFixed(3)})`
+      : `rgba(255, 168, 76, ${(0.48 + shimmer * 0.22).toFixed(3)})`;
+  ctx.lineWidth = lock.buzzTimer > 0 ? 2.2 : 1.6;
 
   // Left jaw
   ctx.beginPath();
@@ -1501,9 +1503,15 @@ function renderVentPinLock(vent, mouthY, shimmer) {
     const isTargetHigh = pin.target === 1;
     const pinH = 6 + pin.ext * 13;
 
-    // Pin slot recess
-    ctx.fillStyle = "rgba(3, 9, 18, 0.85)";
+    // Pin slot recess (highlight active next pin)
+    const isActiveSlot = !lock.unlocked && i === lock.activePin;
+    ctx.fillStyle = isActiveSlot ? "rgba(76, 230, 255, 0.24)" : "rgba(3, 9, 18, 0.85)";
     ctx.fillRect(px - 4, topY + 3, 8, 15);
+    if (isActiveSlot) {
+      ctx.strokeStyle = "rgba(94, 248, 255, 0.65)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(px - 4, topY + 3, 8, 15);
+    }
 
     // Pin body
     const pinColor = lock.unlocked
@@ -2102,9 +2110,15 @@ function renderRhythmBar() {
     }
   }
 
-  // Primary vertical hit line
-  ctx.strokeStyle = tick > 0.2 ? "#e8fdff" : "#4ce6ff";
-  ctx.lineWidth = 2.5;
+  // Primary vertical hit line (flashes judgement color on pulse)
+  const hitFlash = state.rhythm.hitFlash;
+  ctx.strokeStyle =
+    hitFlash > 0.1
+      ? state.rhythm.hitFlashColor
+      : tick > 0.2
+        ? "#e8fdff"
+        : "#4ce6ff";
+  ctx.lineWidth = hitFlash > 0.1 ? 3.5 : 2.5;
   ctx.beginPath();
   ctx.moveTo(hitX, y + 3);
   ctx.lineTo(hitX, y + barH - 3);
@@ -2173,11 +2187,56 @@ function renderRhythmBar() {
   ctx.restore();
 }
 
+function renderJudgementPopups() {
+  if (state.rhythm.popups.length === 0) return;
+
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  for (const p of state.rhythm.popups) {
+    const t = p.life / p.maxLife;
+    const alpha = Math.max(0, 1 - Math.pow(t, 1.8));
+    const scale = t < 0.14 ? 0.8 + (t / 0.14) * 0.35 : 1.15 - (t - 0.14) * 0.18;
+
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.scale(scale, scale);
+    ctx.globalAlpha = alpha;
+
+    ctx.font = "800 18px 'Segoe UI', system-ui, sans-serif";
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(2, 10, 22, 0.85)";
+    ctx.strokeText(p.label, 0, 0);
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.label, 0, 0);
+
+    if (p.subtext) {
+      ctx.font = "600 10px 'Consolas', 'Courier New', monospace";
+      ctx.strokeText(p.subtext, 0, 16);
+      ctx.fillStyle = "#d9eeff";
+      ctx.fillText(p.subtext, 0, 16);
+    }
+
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
 function render() {
+  ctx.save();
+  if (state.shake > 0.1) {
+    const sx = (Math.random() - 0.5) * state.shake * 2;
+    const sy = (Math.random() - 0.5) * state.shake * 1.4;
+    ctx.translate(sx, sy);
+  }
   renderBackground();
   renderVents();
   renderRig();
+  renderJudgementPopups();
   renderRhythmBar();
+  ctx.restore();
   renderStateView();
   renderDebugOverlay();
 }
