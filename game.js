@@ -86,10 +86,41 @@ function toCanvasCoords(clientX, clientY) {
   };
 }
 
+function handleKeyDown(e) {
+  if (e.code === "F3") {
+    e.preventDefault();
+    state.debug.showFps = !state.debug.showFps;
+    return;
+  }
+
+  if (!e.repeat) {
+    if (
+      state.gameState === GAME_STATES.MENU &&
+      (e.code === "Enter" || e.code === "Space")
+    ) {
+      e.preventDefault();
+      setGameState(GAME_STATES.PLAYING);
+    } else if (e.code === "Escape" || e.code === "KeyP") {
+      if (state.gameState === GAME_STATES.PLAYING) {
+        setGameState(GAME_STATES.PAUSED);
+      } else if (state.gameState === GAME_STATES.PAUSED) {
+        setGameState(GAME_STATES.PLAYING);
+      }
+    } else if (
+      e.code === "KeyR" &&
+      (state.gameState === GAME_STATES.WIN ||
+        state.gameState === GAME_STATES.LOSE ||
+        state.gameState === GAME_STATES.PAUSED)
+    ) {
+      setGameState(GAME_STATES.PLAYING);
+    }
+  }
+
+  input.keys.add(e.code);
+}
+
 function bindInput() {
-  window.addEventListener("keydown", (e) => {
-    input.keys.add(e.code);
-  });
+  window.addEventListener("keydown", handleKeyDown);
 
   window.addEventListener("keyup", (e) => {
     input.keys.delete(e.code);
@@ -122,7 +153,25 @@ function bindInput() {
 /* =========================================================
    UPDATE
    ========================================================= */
+function updateDebugFps(rawDt) {
+  state.debug.dtMs = Math.min(rawDt, CONFIG.MAX_DT) * 1000;
+  state.debug.frameCount += 1;
+  state.debug.fpsTimer += rawDt;
+
+  if (state.debug.fpsTimer >= 0.25) {
+    state.debug.fps = Math.round(state.debug.frameCount / state.debug.fpsTimer);
+    state.debug.frameCount = 0;
+    state.debug.fpsTimer = 0;
+  }
+}
+
 function update(dt) {
+  state.stateTime += dt;
+
+  if (state.gameState === GAME_STATES.PAUSED) {
+    return;
+  }
+
   state.time += dt;
 }
 
@@ -151,34 +200,99 @@ function renderBackground() {
   ctx.stroke();
 }
 
-function renderStatus() {
+function renderStateView() {
   const cx = CONFIG.WIDTH / 2;
   const cy = CONFIG.HEIGHT / 2;
   const pulse = 0.55 + 0.45 * Math.sin(state.time * 2.5);
 
   ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy - 18, 52 + pulse * 8, 0, Math.PI * 2);
-  ctx.strokeStyle = `rgba(76, 230, 255, ${(0.18 + pulse * 0.2).toFixed(3)})`;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
 
-  ctx.fillStyle = CONFIG.COLORS.textPrimary;
-  ctx.font = "600 28px 'Segoe UI', system-ui, sans-serif";
-  ctx.fillText("G1331: NAUTILUS SOLENOID", cx, cy - 18);
+  if (state.gameState === GAME_STATES.MENU) {
+    ctx.beginPath();
+    ctx.arc(cx, cy - 28, 56 + pulse * 8, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(76, 230, 255, ${(0.18 + pulse * 0.2).toFixed(3)})`;
+    ctx.lineWidth = 2;
+    ctx.stroke();
 
-  ctx.fillStyle = CONFIG.COLORS.textMuted;
-  ctx.font = "14px 'Segoe UI', system-ui, sans-serif";
-  ctx.fillText("SYSTEM INITIALIZED  ·  960 × 640", cx, cy + 20);
+    ctx.fillStyle = CONFIG.COLORS.textPrimary;
+    ctx.font = "600 32px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("G1331: NAUTILUS SOLENOID", cx, cy - 28);
+
+    ctx.fillStyle = CONFIG.COLORS.accent;
+    ctx.font = "500 15px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("PRESS ENTER OR SPACE TO DIVE", cx, cy + 20);
+
+    ctx.fillStyle = CONFIG.COLORS.textMuted;
+    ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("F3: TOGGLE FPS  ·  P / ESC: PAUSE  ·  R: RESTART", cx, cy + 52);
+  } else if (state.gameState === GAME_STATES.PLAYING) {
+    ctx.fillStyle = CONFIG.COLORS.textMuted;
+    ctx.font = "13px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(`STATE: ${state.gameState}  ·  LEVEL ${state.level}`, cx, cy);
+  } else if (state.gameState === GAME_STATES.PAUSED) {
+    ctx.fillStyle = "rgba(2, 8, 18, 0.65)";
+    ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+    ctx.fillStyle = CONFIG.COLORS.warn;
+    ctx.font = "700 34px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("PAUSED", cx, cy - 16);
+
+    ctx.fillStyle = CONFIG.COLORS.textPrimary;
+    ctx.font = "14px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("PRESS P / ESC TO RESUME  ·  R TO RESTART", cx, cy + 24);
+  } else if (state.gameState === GAME_STATES.WIN) {
+    ctx.fillStyle = "rgba(2, 16, 18, 0.72)";
+    ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+    ctx.fillStyle = CONFIG.COLORS.success;
+    ctx.font = "700 34px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("LOCK SEQUENCE COMPLETE", cx, cy - 16);
+
+    ctx.fillStyle = CONFIG.COLORS.textPrimary;
+    ctx.font = "14px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("PRESS R TO RESTART", cx, cy + 24);
+  } else if (state.gameState === GAME_STATES.LOSE) {
+    ctx.fillStyle = "rgba(20, 4, 10, 0.72)";
+    ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+    ctx.fillStyle = CONFIG.COLORS.danger;
+    ctx.font = "700 34px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("HULL BREACH", cx, cy - 16);
+
+    ctx.fillStyle = CONFIG.COLORS.textPrimary;
+    ctx.font = "14px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("PRESS R TO RESTART", cx, cy + 24);
+  }
+
+  ctx.restore();
+}
+
+function renderDebugOverlay() {
+  if (!state.debug.showFps) return;
+
+  ctx.save();
+  ctx.fillStyle = "rgba(2, 10, 22, 0.82)";
+  ctx.strokeStyle = "rgba(76, 230, 255, 0.45)";
+  ctx.lineWidth = 1;
+  ctx.fillRect(12, 12, 178, 64);
+  ctx.strokeRect(12, 12, 178, 64);
+
+  ctx.fillStyle = CONFIG.COLORS.accent;
+  ctx.font = "600 12px 'Consolas', 'Courier New', monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillText(`FPS   : ${state.debug.fps}`, 22, 20);
+  ctx.fillText(`DT    : ${state.debug.dtMs.toFixed(1)} ms`, 22, 37);
+  ctx.fillText(`STATE : ${state.gameState}`, 22, 54);
   ctx.restore();
 }
 
 function render() {
   renderBackground();
-  renderStatus();
+  renderStateView();
+  renderDebugOverlay();
 }
 
 /* =========================================================
@@ -191,10 +305,11 @@ function loop(timestamp) {
     state.lastTimestamp = timestamp;
   }
 
-  const rawDt = (timestamp - state.lastTimestamp) / 1000;
+  const rawDt = Math.max((timestamp - state.lastTimestamp) / 1000, 0);
   state.lastTimestamp = timestamp;
-  const dt = Math.min(Math.max(rawDt, 0), CONFIG.MAX_DT);
+  const dt = Math.min(rawDt, CONFIG.MAX_DT);
 
+  updateDebugFps(rawDt);
   update(dt);
   render();
 
