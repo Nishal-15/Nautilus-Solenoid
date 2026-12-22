@@ -49,6 +49,10 @@ const CONFIG = {
     CHAMBER_W: 24,
     CHAMBER_H: 44,
     COIL_WINDINGS: 6,
+    TRAVEL_SPEED: 380,
+    TRAVEL_MIN_DURATION: 0.34,
+    ALIGN_DURATION: 0.55,
+    CLICK_RADIUS: 58,
   },
 };
 
@@ -95,11 +99,22 @@ const rig = {
   y: CONFIG.RIG.START_Y,
   vx: 0,
   targetVent: 0,
+  currentVent: 0,
+  docked: true,
+  travelling: false,
+  travelStartX: 0,
+  travelTargetX: 0,
+  travelElapsed: 0,
+  travelDuration: 0.4,
+  alignTimer: 0,
+  tilt: 0,
+  thrusterBurst: 0,
   hull: CONFIG.RIG.MAX_HULL,
   chambers: [
     { side: "left", energized: false, glow: 0, plungerExt: 0 },
     { side: "right", energized: false, glow: 0, plungerExt: 0 },
   ],
+  ballastParticles: [],
 };
 state.rig = rig;
 
@@ -473,11 +488,84 @@ function initRig() {
   rig.y = CONFIG.RIG.START_Y;
   rig.vx = 0;
   rig.targetVent = 0;
+  rig.currentVent = 0;
+  rig.docked = true;
+  rig.travelling = false;
+  rig.travelStartX = rig.x;
+  rig.travelTargetX = rig.x;
+  rig.travelElapsed = 0;
+  rig.travelDuration = CONFIG.RIG.TRAVEL_MIN_DURATION;
+  rig.alignTimer = 0;
+  rig.tilt = 0;
+  rig.thrusterBurst = 0;
   rig.hull = CONFIG.RIG.MAX_HULL;
   rig.chambers = [
     { side: "left", energized: false, glow: 0, plungerExt: 0 },
     { side: "right", energized: false, glow: 0, plungerExt: 0 },
   ];
+  rig.ballastParticles = [];
+}
+
+function canInteract() {
+  return state.gameState === GAME_STATES.PLAYING && !rig.travelling && rig.docked;
+}
+
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function startTravelToVent(ventIndex) {
+  if (!canInteract()) return false;
+  if (ventIndex < 0 || ventIndex >= state.vents.length) return false;
+  if (ventIndex === rig.currentVent) return false;
+
+  const target = state.vents[ventIndex];
+  const dist = Math.abs(target.x - rig.x);
+
+  rig.targetVent = ventIndex;
+  rig.docked = false;
+  rig.travelling = true;
+  rig.travelStartX = rig.x;
+  rig.travelTargetX = target.x;
+  rig.travelElapsed = 0;
+  rig.travelDuration = Math.max(
+    CONFIG.RIG.TRAVEL_MIN_DURATION,
+    dist / CONFIG.RIG.TRAVEL_SPEED
+  );
+  rig.alignTimer = 0;
+  return true;
+}
+
+function stepVent(delta) {
+  return startTravelToVent(rig.currentVent + delta);
+}
+
+function findVentAt(x, y) {
+  for (let i = 0; i < state.vents.length; i++) {
+    const v = state.vents[i];
+    const dx = x - v.x;
+    const dy = y - (v.y - v.height * 0.2);
+    if (Math.hypot(dx, dy) <= Math.max(v.radius, CONFIG.RIG.CLICK_RADIUS)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function spawnBallastBurst(x, y) {
+  for (let i = 0; i < 18; i++) {
+    const angle = Math.PI * 0.15 + Math.random() * Math.PI * 0.7;
+    const speed = 35 + Math.random() * 85;
+    rig.ballastParticles.push({
+      x: x + (Math.random() - 0.5) * 44,
+      y: y + 38 + (Math.random() - 0.5) * 6,
+      vx: Math.cos(angle) * speed * (Math.random() < 0.5 ? -1 : 1) * 0.6,
+      vy: Math.sin(angle) * speed * 0.45 - 12,
+      radius: 2 + Math.random() * 4.2,
+      life: 0,
+      maxLife: 0.45 + Math.random() * 0.4,
+    });
+  }
 }
 
 function updateRig(dt) {
@@ -486,6 +574,53 @@ function updateRig(dt) {
     const targetGlow = ch.energized ? 1 : 0;
     ch.glow += (targetGlow - ch.glow) * ease;
     ch.plungerExt += (targetGlow - ch.plungerExt) * ease;
+  }
+
+  if (rig.travelling) {
+    const prevX = rig.x;
+    rig.travelElapsed += dt;
+    const t = Math.min(rig.travelElapsed / rig.travelDuration, 1);
+    const eased = easeInOutCubic(t);
+    rig.x = rig.travelStartX + (rig.travelTargetX - rig.travelStartX) * eased;
+    rig.vx = dt > 0 ? (rig.x - prevX) / dt : 0;
+
+    // Slight banking tilt proportional to velocity
+    const targetTilt = Math.max(-0.14, Math.min(0.14, rig.vx / 2600));
+    rig.tilt += (targetTilt - rig.tilt) * Math.min(dt * 12, 1);
+    rig.thrusterBurst = 0.65;
+
+    if (t >= 1) {
+      rig.x = rig.travelTargetX;
+      rig.vx = 0;
+      rig.travelling = false;
+      rig.docked = true;
+      rig.currentVent = rig.targetVent;
+      rig.alignTimer = CONFIG.RIG.ALIGN_DURATION;
+      rig.thrusterBurst = 1;
+      spawnBallastBurst(rig.x, rig.y);
+    }
+  } else {
+    rig.vx = 0;
+    rig.tilt += (0 - rig.tilt) * Math.min(dt * 10, 1);
+    if (rig.alignTimer > 0) {
+      rig.alignTimer = Math.max(0, rig.alignTimer - dt);
+      rig.thrusterBurst = rig.alignTimer / CONFIG.RIG.ALIGN_DURATION;
+    } else {
+      rig.thrusterBurst = 0;
+    }
+  }
+
+  // Update ballast burst bubbles
+  for (let i = rig.ballastParticles.length - 1; i >= 0; i--) {
+    const p = rig.ballastParticles[i];
+    p.life += dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= 0.94;
+    p.vy -= 42 * dt; // buoyancy lift
+    if (p.life >= p.maxLife) {
+      rig.ballastParticles.splice(i, 1);
+    }
   }
 }
 
@@ -535,7 +670,16 @@ function handleKeyDown(e) {
         state.gameState === GAME_STATES.LOSE ||
         state.gameState === GAME_STATES.PAUSED)
     ) {
+      initRig();
       setGameState(GAME_STATES.PLAYING);
+    } else if (state.gameState === GAME_STATES.PLAYING) {
+      if (e.code === "ArrowLeft" || e.code === "KeyA") {
+        e.preventDefault();
+        stepVent(-1);
+      } else if (e.code === "ArrowRight" || e.code === "KeyD") {
+        e.preventDefault();
+        stepVent(1);
+      }
     }
   }
 
@@ -563,6 +707,15 @@ function bindInput() {
   canvas.addEventListener("mousedown", (e) => {
     if (e.button === 0) {
       input.mouse.down = true;
+      const pos = toCanvasCoords(e.clientX, e.clientY);
+      input.mouse.x = pos.x;
+      input.mouse.y = pos.y;
+      if (state.gameState === GAME_STATES.PLAYING && !rig.travelling) {
+        const ventIdx = findVentAt(pos.x, pos.y);
+        if (ventIdx !== -1) {
+          startTravelToVent(ventIdx);
+        }
+      }
     }
   });
 
