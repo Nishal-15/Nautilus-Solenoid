@@ -51,6 +51,10 @@ const CONFIG = {
     COIL_WINDINGS: 6,
     TRAVEL_SPEED: 380,
     TRAVEL_MIN_DURATION: 0.34,
+    DASH_SPEED: 940,
+    DASH_MIN_DURATION: 0.18,
+    DASH_COOLDOWN: 0.9,
+    DOUBLE_TAP_WINDOW: 0.28,
     ALIGN_DURATION: 0.55,
     CLICK_RADIUS: 58,
     PULSE_COOLDOWN: 0.26,
@@ -74,7 +78,8 @@ const CONFIG = {
     START_A: 100,
     START_B: 100,
     DRAIN_PULSE: 18,
-    DRAIN_DASH: 34,
+    DRAIN_DASH: 24,
+    DASH_COST_PER_PX: 0.085,
     RECHARGE_A_IDLE: 6,
     RECHARGE_A_DOCKED: 16,
     RECHARGE_B_IDLE: 5,
@@ -157,6 +162,11 @@ const rig = {
   alignTimer: 0,
   tilt: 0,
   thrusterBurst: 0,
+  dashing: false,
+  dashCooldown: 0,
+  dashTrail: [],
+  lastTapDir: 0,
+  lastTapTime: 0,
   hull: CONFIG.RIG.MAX_HULL,
   chambers: [
     { side: "left", energized: false, glow: 0, plungerExt: 0, cooldown: 0, activeTimer: 0, flash: 0 },
@@ -672,6 +682,11 @@ function initRig() {
   rig.alignTimer = 0;
   rig.tilt = 0;
   rig.thrusterBurst = 0;
+  rig.dashing = false;
+  rig.dashCooldown = 0;
+  rig.dashTrail = [];
+  rig.lastTapDir = 0;
+  rig.lastTapTime = 0;
   rig.hull = CONFIG.RIG.MAX_HULL;
   rig.chambers = [
     { side: "left", energized: false, glow: 0, plungerExt: 0, cooldown: 0, activeTimer: 0, flash: 0 },
@@ -761,21 +776,47 @@ function easeInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
 
-function startTravelToVent(ventIndex) {
+function getDashCost(dist) {
+  return Math.max(CONFIG.BATTERY.DRAIN_DASH, Math.round(dist * CONFIG.BATTERY.DASH_COST_PER_PX));
+}
+
+function isShiftHeld() {
+  return input.keys.has("ShiftLeft") || input.keys.has("ShiftRight");
+}
+
+function startTravelToVent(ventIndex, isDash) {
   if (!canInteract()) return false;
   if (ventIndex < 0 || ventIndex >= state.vents.length) return false;
   if (ventIndex === rig.currentVent) return false;
 
-  // Block dashing when Dash Battery (B) is insufficient
-  if (rig.batteries.b < CONFIG.BATTERY.DRAIN_DASH) {
-    triggerNoPowerFizzle("BATT B EMPTY", rig.x, rig.y + 18);
-    return false;
-  }
-
-  rig.batteries.b = Math.max(0, rig.batteries.b - CONFIG.BATTERY.DRAIN_DASH);
-
   const target = state.vents[ventIndex];
   const dist = Math.abs(target.x - rig.x);
+  const dash = Boolean(isDash);
+
+  if (dash) {
+    if (rig.dashCooldown > 0) {
+      triggerNoPowerFizzle("DASH COOLING", rig.x, rig.y + 18);
+      return false;
+    }
+    const cost = getDashCost(dist);
+    if (rig.batteries.b < cost) {
+      triggerNoPowerFizzle(`NEED ${cost}% B`, rig.x, rig.y + 18);
+      return false;
+    }
+    rig.batteries.b = Math.max(0, rig.batteries.b - cost);
+    rig.dashCooldown = CONFIG.RIG.DASH_COOLDOWN;
+    rig.dashing = true;
+    rig.dashTrail = [];
+    state.shake = Math.max(state.shake, 4);
+  } else {
+    // Normal step uses flat Battery B drain
+    if (rig.batteries.b < CONFIG.BATTERY.DRAIN_DASH) {
+      triggerNoPowerFizzle("BATT B EMPTY", rig.x, rig.y + 18);
+      return false;
+    }
+    rig.batteries.b = Math.max(0, rig.batteries.b - CONFIG.BATTERY.DRAIN_DASH);
+    rig.dashing = false;
+  }
 
   rig.targetVent = ventIndex;
   rig.docked = false;
@@ -784,15 +825,22 @@ function startTravelToVent(ventIndex) {
   rig.travelTargetX = target.x;
   rig.travelElapsed = 0;
   rig.travelDuration = Math.max(
-    CONFIG.RIG.TRAVEL_MIN_DURATION,
-    dist / CONFIG.RIG.TRAVEL_SPEED
+    dash ? CONFIG.RIG.DASH_MIN_DURATION : CONFIG.RIG.TRAVEL_MIN_DURATION,
+    dist / (dash ? CONFIG.RIG.DASH_SPEED : CONFIG.RIG.TRAVEL_SPEED)
   );
   rig.alignTimer = 0;
   return true;
 }
 
-function stepVent(delta) {
-  return startTravelToVent(rig.currentVent + delta);
+function stepVent(delta, isDash) {
+  if (isDash) {
+    // Skip intermediate vents: jump 2 steps or to the end vent in that direction
+    const target = delta > 0
+      ? Math.min(state.vents.length - 1, rig.currentVent + 2)
+      : Math.max(0, rig.currentVent - 2);
+    return startTravelToVent(target, true);
+  }
+  return startTravelToVent(rig.currentVent + delta, false);
 }
 
 function findVentAt(x, y) {
@@ -852,6 +900,10 @@ function updateRig(dt) {
     }
   }
 
+  if (rig.dashCooldown > 0) {
+    rig.dashCooldown = Math.max(0, rig.dashCooldown - dt);
+  }
+
   if (rig.travelling) {
     const prevX = rig.x;
     rig.travelElapsed += dt;
@@ -861,14 +913,25 @@ function updateRig(dt) {
     rig.vx = dt > 0 ? (rig.x - prevX) / dt : 0;
 
     // Slight banking tilt proportional to velocity
-    const targetTilt = Math.max(-0.14, Math.min(0.14, rig.vx / 2600));
-    rig.tilt += (targetTilt - rig.tilt) * Math.min(dt * 12, 1);
-    rig.thrusterBurst = 0.65;
+    const targetTilt = Math.max(-0.22, Math.min(0.22, rig.vx / 2400));
+    rig.tilt += (targetTilt - rig.tilt) * Math.min(dt * 14, 1);
+    rig.thrusterBurst = rig.dashing ? 1.45 : 0.65;
+
+    if (rig.dashing) {
+      rig.dashTrail.push({
+        x: rig.x,
+        y: rig.y + Math.sin(state.time * 2.4) * 5,
+        tilt: rig.tilt,
+        life: 0,
+        maxLife: 0.24,
+      });
+    }
 
     if (t >= 1) {
       rig.x = rig.travelTargetX;
       rig.vx = 0;
       rig.travelling = false;
+      rig.dashing = false;
       rig.docked = true;
       rig.currentVent = rig.targetVent;
       rig.alignTimer = CONFIG.RIG.ALIGN_DURATION;
@@ -877,12 +940,21 @@ function updateRig(dt) {
     }
   } else {
     rig.vx = 0;
+    rig.dashing = false;
     rig.tilt += (0 - rig.tilt) * Math.min(dt * 10, 1);
     if (rig.alignTimer > 0) {
       rig.alignTimer = Math.max(0, rig.alignTimer - dt);
       rig.thrusterBurst = rig.alignTimer / CONFIG.RIG.ALIGN_DURATION;
     } else {
       rig.thrusterBurst = 0;
+    }
+  }
+
+  for (let i = rig.dashTrail.length - 1; i >= 0; i--) {
+    const tr = rig.dashTrail[i];
+    tr.life += dt;
+    if (tr.life >= tr.maxLife) {
+      rig.dashTrail.splice(i, 1);
     }
   }
 
@@ -1122,12 +1194,15 @@ function handleKeyDown(e) {
       initRig();
       setGameState(GAME_STATES.PLAYING);
     } else if (state.gameState === GAME_STATES.PLAYING) {
-      if (e.code === "ArrowLeft" || e.code === "KeyA") {
+      if (e.code === "ArrowLeft" || e.code === "KeyA" || e.code === "ArrowRight" || e.code === "KeyD") {
         e.preventDefault();
-        stepVent(-1);
-      } else if (e.code === "ArrowRight" || e.code === "KeyD") {
-        e.preventDefault();
-        stepVent(1);
+        const dir = e.code === "ArrowRight" || e.code === "KeyD" ? 1 : -1;
+        const now = state.time;
+        const isDoubleTap =
+          rig.lastTapDir === dir && now - rig.lastTapTime <= CONFIG.RIG.DOUBLE_TAP_WINDOW;
+        rig.lastTapDir = dir;
+        rig.lastTapTime = now;
+        stepVent(dir, isDoubleTap || isShiftHeld());
       } else if (e.code === "Space") {
         e.preventDefault();
         firePulse(0);
@@ -1173,7 +1248,7 @@ function bindInput() {
       if (state.gameState === GAME_STATES.PLAYING && !rig.travelling) {
         const ventIdx = findVentAt(pos.x, pos.y);
         if (ventIdx !== -1 && ventIdx !== rig.currentVent) {
-          startTravelToVent(ventIdx);
+          startTravelToVent(ventIdx, isShiftHeld());
         } else {
           firePulse(0);
         }
