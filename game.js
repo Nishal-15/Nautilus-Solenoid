@@ -36,10 +36,10 @@ const CONFIG = {
     SEABED_HEIGHT: 84,
   },
   VENTS: [
-    { x: 185, y: 556, radius: 44, lockIndex: 0, width: 64, height: 68 },
-    { x: 375, y: 548, radius: 44, lockIndex: 1, width: 70, height: 78 },
-    { x: 585, y: 550, radius: 44, lockIndex: 2, width: 68, height: 74 },
-    { x: 775, y: 558, radius: 44, lockIndex: 3, width: 64, height: 66 },
+    { x: 185, y: 556, radius: 44, lockIndex: 0, width: 64, height: 68, pattern: [1, 0, 1] },
+    { x: 375, y: 548, radius: 44, lockIndex: 1, width: 70, height: 78, pattern: [1, 1, 0, 1] },
+    { x: 585, y: 550, radius: 44, lockIndex: 2, width: 68, height: 74, pattern: [0, 1, 1, 0, 1] },
+    { x: 775, y: 558, radius: 44, lockIndex: 3, width: 64, height: 66, pattern: [1, 0, 1, 1] },
   ],
   RIG: {
     START_X: 480,
@@ -464,17 +464,61 @@ function initVents() {
       height: cfg.height,
       pulsePhase: rng() * Math.PI * 2,
       bubbles,
+      lock: {
+        pattern: cfg.pattern.slice(),
+        pins: cfg.pattern.map((v) => ({
+          target: v,
+          state: 0, // 0 = retracted, 1 = extended
+          ext: 0,
+          matched: false,
+        })),
+        activePin: 0,
+        unlocked: false,
+        openProgress: 0,
+        flash: 0,
+      },
     };
   });
 }
 
+function setVentLockUnlocked(vent, unlocked) {
+  vent.unlocked = unlocked;
+  vent.lock.unlocked = unlocked;
+  if (unlocked) {
+    vent.lock.flash = 1;
+    for (const pin of vent.lock.pins) {
+      pin.matched = true;
+      pin.state = pin.target;
+    }
+  }
+}
+
 function updateVents(dt) {
+  const pinEase = Math.min(dt * 12, 1);
   for (const vent of state.vents) {
     for (const b of vent.bubbles) {
       b.offsetY += b.speed * dt;
       if (b.offsetY > 135) {
         b.offsetY = 0;
         b.offsetX = Math.sin(state.time * 3.1 + b.phase + vent.lockIndex) * (vent.width * 0.16);
+      }
+    }
+
+    // Animate pin extensions & lock open animation
+    const lock = vent.lock;
+    if (lock) {
+      if (vent.unlocked && !lock.unlocked) {
+        lock.unlocked = true;
+        lock.flash = 1;
+      }
+
+      const openTarget = lock.unlocked ? 1 : 0;
+      lock.openProgress += (openTarget - lock.openProgress) * Math.min(dt * 4.5, 1);
+      lock.flash = Math.max(0, lock.flash - dt * 1.8);
+
+      for (const pin of lock.pins) {
+        const targetExt = lock.unlocked ? 0 : pin.state;
+        pin.ext += (targetExt - pin.ext) * pinEase;
       }
     }
   }
