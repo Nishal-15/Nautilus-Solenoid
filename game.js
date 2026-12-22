@@ -466,6 +466,30 @@ function updateVents(dt) {
 }
 
 /* =========================================================
+   RIG (CHAMBER-BALLAST SOLENOID)
+   ========================================================= */
+function initRig() {
+  rig.x = CONFIG.VENTS[0] ? CONFIG.VENTS[0].x : CONFIG.RIG.START_X;
+  rig.y = CONFIG.RIG.START_Y;
+  rig.vx = 0;
+  rig.targetVent = 0;
+  rig.hull = CONFIG.RIG.MAX_HULL;
+  rig.chambers = [
+    { side: "left", energized: false, glow: 0, plungerExt: 0 },
+    { side: "right", energized: false, glow: 0, plungerExt: 0 },
+  ];
+}
+
+function updateRig(dt) {
+  const ease = Math.min(dt * 10, 1);
+  for (const ch of rig.chambers) {
+    const targetGlow = ch.energized ? 1 : 0;
+    ch.glow += (targetGlow - ch.glow) * ease;
+    ch.plungerExt += (targetGlow - ch.plungerExt) * ease;
+  }
+}
+
+/* =========================================================
    INPUT
    ========================================================= */
 const input = {
@@ -574,6 +598,7 @@ function update(dt) {
   state.time += dt;
   updateEnvironment(dt);
   updateVents(dt);
+  updateRig(dt);
 }
 
 /* =========================================================
@@ -910,9 +935,226 @@ function renderVents() {
   }
 }
 
+function renderRigChamber(ch, cx, cy) {
+  const w = CONFIG.RIG.CHAMBER_W;
+  const h = CONFIG.RIG.CHAMBER_H;
+  const left = cx - w * 0.5;
+  const top = cy - h * 0.5;
+  const g = ch.glow;
+
+  ctx.save();
+
+  // Energized outer halo
+  if (g > 0.02) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const halo = ctx.createRadialGradient(cx, cy, 4, cx, cy, 42);
+    halo.addColorStop(0, `rgba(92, 245, 255, ${(0.58 * g).toFixed(3)})`);
+    halo.addColorStop(0.5, `rgba(42, 188, 255, ${(0.28 * g).toFixed(3)})`);
+    halo.addColorStop(1, "rgba(20, 100, 180, 0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Plunger rod inside chamber (extends downward when energized)
+  const plungerDrop = ch.plungerExt * 16;
+  const rodGrad = ctx.createLinearGradient(cx - 4, 0, cx + 4, 0);
+  rodGrad.addColorStop(0, "#75899e");
+  rodGrad.addColorStop(0.5, g > 0.2 ? "#b6f7ff" : "#d8e6f2");
+  rodGrad.addColorStop(1, "#3b4b5c");
+  ctx.fillStyle = rodGrad;
+  ctx.fillRect(cx - 4, top + 6 + plungerDrop, 8, h + 6);
+
+  // Plunger magnetic tip
+  ctx.fillStyle = g > 0.2 ? "#5ef8ff" : "#c78b4b";
+  ctx.beginPath();
+  ctx.roundRect(cx - 7, top + h + 8 + plungerDrop, 14, 7, 2);
+  ctx.fill();
+
+  // Chamber outer housing
+  const tubeGrad = ctx.createLinearGradient(left, top, left + w, top);
+  tubeGrad.addColorStop(0, "#192d42");
+  tubeGrad.addColorStop(0.5, g > 0.2 ? "#255873" : "#27415c");
+  tubeGrad.addColorStop(1, "#0d1a28");
+  ctx.fillStyle = tubeGrad;
+  ctx.strokeStyle = g > 0.15 ? "#6df7ff" : "#5e89ad";
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.roundRect(left, top, w, h, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Inner energized core window
+  ctx.fillStyle =
+    g > 0.02
+      ? `rgba(88, 245, 255, ${(0.18 + 0.52 * g).toFixed(3)})`
+      : "rgba(18, 42, 66, 0.55)";
+  ctx.fillRect(cx - 6, top + 5, 12, h - 10);
+
+  // Copper solenoid coil with visible winding lines
+  const coilTop = top + 7;
+  const coilH = h - 14;
+  const windings = CONFIG.RIG.COIL_WINDINGS;
+  const stepY = coilH / windings;
+
+  ctx.strokeStyle = g > 0.2 ? "#8efeff" : "#d89254";
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  for (let i = 0; i < windings; i++) {
+    const wy = coilTop + i * stepY + stepY * 0.5;
+    ctx.moveTo(left - 2, wy - 2.2);
+    ctx.lineTo(left + w + 2, wy + 2.2);
+  }
+  ctx.stroke();
+
+  // Winding highlight sheen
+  ctx.strokeStyle = g > 0.2 ? "rgba(255, 255, 255, 0.65)" : "rgba(255, 214, 160, 0.42)";
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  for (let i = 0; i < windings; i++) {
+    const wy = coilTop + i * stepY + stepY * 0.5;
+    ctx.moveTo(left - 1, wy - 2.8);
+    ctx.lineTo(left + w + 1, wy + 1.6);
+  }
+  ctx.stroke();
+
+  // End caps
+  ctx.fillStyle = "#3a5570";
+  ctx.fillRect(left - 2, top - 3, w + 4, 6);
+  ctx.fillRect(left - 2, top + h - 3, w + 4, 6);
+
+  ctx.restore();
+}
+
+function renderRigBallastTank(x, y) {
+  ctx.save();
+
+  // Support struts connecting hull to ballast tank
+  ctx.strokeStyle = "#486a88";
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(x - 22, y + 10);
+  ctx.lineTo(x - 22, y + 26);
+  ctx.moveTo(x + 22, y + 10);
+  ctx.lineTo(x + 22, y + 26);
+  ctx.stroke();
+
+  // Ballast tank cylinder
+  const tw = 64;
+  const th = 22;
+  const tankGrad = ctx.createLinearGradient(x, y + 22, x, y + 22 + th);
+  tankGrad.addColorStop(0, "#4f708d");
+  tankGrad.addColorStop(0.35, "#233c54");
+  tankGrad.addColorStop(1, "#0b1622");
+
+  ctx.fillStyle = tankGrad;
+  ctx.strokeStyle = "#6993b5";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(x - tw * 0.5, y + 22, tw, th, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  // Ballast pressure window stripe
+  ctx.fillStyle = "rgba(76, 230, 255, 0.3)";
+  ctx.beginPath();
+  ctx.roundRect(x - 18, y + 29, 36, 8, 4);
+  ctx.fill();
+
+  const hullRatio = Math.max(0, Math.min(1, rig.hull / CONFIG.RIG.MAX_HULL));
+  ctx.fillStyle = hullRatio > 0.35 ? "#4ce6ff" : "#ff6b7d";
+  ctx.beginPath();
+  ctx.roundRect(x - 18, y + 29, 36 * hullRatio, 8, 4);
+  ctx.fill();
+
+  // Rivets on ballast collars
+  ctx.fillStyle = "#8cb4d6";
+  for (const rx of [x - 24, x + 24]) {
+    ctx.beginPath();
+    ctx.arc(rx, y + 27, 1.5, 0, Math.PI * 2);
+    ctx.arc(rx, y + 39, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function renderRig() {
+  const bob = Math.sin(state.time * 2.4) * 5;
+  const rx = rig.x;
+  const ry = rig.y + bob;
+
+  ctx.save();
+
+  // Ballast tank underneath the hull
+  renderRigBallastTank(rx, ry);
+
+  // Connecting bridge arms to left and right solenoid chambers
+  ctx.strokeStyle = "#3f5f7d";
+  ctx.lineWidth = 7;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(rx - CONFIG.RIG.CHAMBER_OFFSET_X, ry);
+  ctx.lineTo(rx + CONFIG.RIG.CHAMBER_OFFSET_X, ry);
+  ctx.stroke();
+
+  // Main Nautilus solenoid hull
+  const hullGrad = ctx.createLinearGradient(rx, ry - 26, rx, ry + 20);
+  hullGrad.addColorStop(0, "#5c86a8");
+  hullGrad.addColorStop(0.35, "#284966");
+  hullGrad.addColorStop(1, "#0d1f30");
+
+  ctx.fillStyle = hullGrad;
+  ctx.strokeStyle = "#7cb3db";
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(rx - 28, ry - 10);
+  ctx.lineTo(rx - 14, ry - 24);
+  ctx.lineTo(rx + 14, ry - 24);
+  ctx.lineTo(rx + 28, ry - 10);
+  ctx.lineTo(rx + 24, ry + 14);
+  ctx.lineTo(rx - 24, ry + 14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Top stabilizer fin & antenna
+  ctx.fillStyle = "#2b4f6e";
+  ctx.beginPath();
+  ctx.moveTo(rx - 8, ry - 24);
+  ctx.lineTo(rx, ry - 36);
+  ctx.lineTo(rx + 8, ry - 24);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Center viewport dome
+  const domeGrad = ctx.createRadialGradient(rx - 3, ry - 6, 2, rx, ry - 3, 12);
+  domeGrad.addColorStop(0, "#d8f9ff");
+  domeGrad.addColorStop(0.45, "#4ce6ff");
+  domeGrad.addColorStop(1, "#0f4260");
+  ctx.fillStyle = domeGrad;
+  ctx.beginPath();
+  ctx.arc(rx, ry - 3, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#9ad6f7";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Left and right solenoid chambers
+  renderRigChamber(rig.chambers[0], rx - CONFIG.RIG.CHAMBER_OFFSET_X, ry + 2);
+  renderRigChamber(rig.chambers[1], rx + CONFIG.RIG.CHAMBER_OFFSET_X, ry + 2);
+
+  ctx.restore();
+}
+
 function render() {
   renderBackground();
   renderVents();
+  renderRig();
   renderStateView();
   renderDebugOverlay();
 }
@@ -941,6 +1183,7 @@ function loop(timestamp) {
 function init() {
   initEnvironment();
   initVents();
+  initRig();
   bindInput();
   state.running = true;
   requestAnimationFrame(loop);
