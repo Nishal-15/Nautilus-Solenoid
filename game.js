@@ -35,6 +35,12 @@ const CONFIG = {
     PARALLAX_DRIFT: 10,
     SEABED_HEIGHT: 84,
   },
+  VENTS: [
+    { x: 185, y: 556, radius: 44, lockIndex: 0, width: 64, height: 68 },
+    { x: 375, y: 548, radius: 44, lockIndex: 1, width: 70, height: 78 },
+    { x: 585, y: 550, radius: 44, lockIndex: 2, width: 68, height: 74 },
+    { x: 775, y: 558, radius: 44, lockIndex: 3, width: 64, height: 66 },
+  ],
 };
 
 /* =========================================================
@@ -71,6 +77,7 @@ const state = {
     lightRays: [],
     marineSnow: [],
   },
+  vents: [],
 };
 
 function setGameState(nextState) {
