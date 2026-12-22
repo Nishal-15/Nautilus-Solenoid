@@ -180,6 +180,7 @@ const state = {
   },
   vents: [],
   rig: null,
+  depthGradients: [],
   lockBanner: {
     text: "",
     subtext: "",
@@ -787,6 +788,40 @@ function initRig() {
   };
 }
 
+function initDepthGradients(lvl) {
+  const configs = (lvl && lvl.hasDepthGradients && Array.isArray(lvl.depthGradients))
+    ? lvl.depthGradients
+    : [];
+
+  state.depthGradients = configs.map((cfg, i) => ({
+    orientation: cfg.orientation || "vertical", // "vertical" sweeps left/right, "horizontal" sweeps top/bottom, "diagonal" sweeps angled
+    thickness: cfg.thickness || 120,
+    speed: cfg.speed || 90,
+    pos: cfg.startPos !== undefined ? cfg.startPos : -220 - i * 320,
+    direction: cfg.direction !== undefined ? cfg.direction : 1,
+    angle: cfg.angle !== undefined ? cfg.angle : (cfg.orientation === "diagonal" ? 0.38 : 0),
+    damagePerSec: cfg.damagePerSec || 22,
+    phase: cfg.phase || i * 1.4,
+    warningLead: cfg.warningLead || 38,
+    minPos: cfg.minPos !== undefined ? cfg.minPos : -260,
+    maxPos: cfg.maxPos !== undefined ? cfg.maxPos : (cfg.orientation === "horizontal" ? CONFIG.HEIGHT + 240 : CONFIG.WIDTH + 260),
+    hitFlash: 0,
+  }));
+}
+
+function updateDepthGradients(dt) {
+  if (state.gameState !== GAME_STATES.PLAYING) return;
+  for (const band of state.depthGradients) {
+    band.pos += band.speed * band.direction * dt;
+    if (band.direction > 0 && band.pos > band.maxPos) {
+      band.pos = band.minPos;
+    } else if (band.direction < 0 && band.pos < band.minPos) {
+      band.pos = band.maxPos;
+    }
+    band.hitFlash = Math.max(0, band.hitFlash - dt * 4);
+  }
+}
+
 function loadLevel(index) {
   const safeIdx = Math.max(0, Math.min(LEVELS.length - 1, index));
   const lvl = LEVELS[safeIdx];
@@ -801,6 +836,7 @@ function loadLevel(index) {
   state.maxCombo = 0;
 
   initVents(lvl.vents);
+  initDepthGradients(lvl);
   initRig();
   resetRhythm();
 }
@@ -1435,6 +1471,7 @@ function update(dt) {
   }
   updateEnvironment(dt);
   updateVents(dt);
+  updateDepthGradients(dt);
   updateRig(dt);
   updateRhythm(dt);
 }
@@ -3068,6 +3105,115 @@ function renderLockOpenBanner() {
   ctx.restore();
 }
 
+function renderDepthGradients() {
+  if (state.depthGradients.length === 0) return;
+
+  ctx.save();
+  for (const band of state.depthGradients) {
+    const hw = band.thickness * 0.5;
+    const pulse = 0.65 + 0.35 * Math.sin(state.time * 7 + band.phase);
+
+    ctx.save();
+
+    if (band.orientation === "horizontal") {
+      // Horizontal band sweeping vertically across screen
+      const y = band.pos;
+      const grad = ctx.createLinearGradient(0, y - hw, 0, y + hw);
+      grad.addColorStop(0, "rgba(110, 12, 26, 0)");
+      grad.addColorStop(0.22, "rgba(145, 16, 36, 0.52)");
+      grad.addColorStop(0.5, "rgba(185, 22, 46, 0.72)");
+      grad.addColorStop(0.78, "rgba(145, 16, 36, 0.52)");
+      grad.addColorStop(1, "rgba(110, 12, 26, 0)");
+
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, y - hw, CONFIG.WIDTH, band.thickness);
+
+      // Pressure ripple lines
+      ctx.strokeStyle = `rgba(255, 108, 128, ${(0.28 + pulse * 0.2).toFixed(3)})`;
+      ctx.lineWidth = 1.4;
+      for (let r = -2; r <= 2; r++) {
+        const ry = y + r * (band.thickness * 0.16);
+        ctx.beginPath();
+        for (let x = 0; x <= CONFIG.WIDTH; x += 24) {
+          const wave = Math.sin(x * 0.025 + state.time * 5 + r + band.phase) * 4;
+          if (x === 0) ctx.moveTo(x, ry + wave);
+          else ctx.lineTo(x, ry + wave);
+        }
+        ctx.stroke();
+      }
+
+      // Leading warning edge
+      const leadY = y + band.direction * hw;
+      ctx.strokeStyle = `rgba(255, 180, 72, ${(0.6 + pulse * 0.35).toFixed(3)})`;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([12, 8]);
+      ctx.beginPath();
+      ctx.moveTo(0, leadY);
+      ctx.lineTo(CONFIG.WIDTH, leadY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else {
+      // Vertical or diagonal crushing pressure wall sweeping across screen
+      const cx = band.pos;
+      const cy = CONFIG.HEIGHT * 0.5;
+      const spanH = CONFIG.HEIGHT * 1.65;
+
+      ctx.translate(cx, cy);
+      ctx.rotate(band.angle);
+
+      const grad = ctx.createLinearGradient(-hw, 0, hw, 0);
+      grad.addColorStop(0, "rgba(105, 10, 24, 0)");
+      grad.addColorStop(0.2, "rgba(148, 16, 36, 0.52)");
+      grad.addColorStop(0.5, "rgba(195, 22, 48, 0.74)");
+      grad.addColorStop(0.8, "rgba(148, 16, 36, 0.52)");
+      grad.addColorStop(1, "rgba(105, 10, 24, 0)");
+
+      ctx.fillStyle = grad;
+      ctx.fillRect(-hw, -spanH * 0.5, band.thickness, spanH);
+
+      // Oscillating pressure ripple lines
+      ctx.strokeStyle = `rgba(255, 112, 132, ${(0.28 + pulse * 0.22).toFixed(3)})`;
+      ctx.lineWidth = 1.4;
+      for (let r = -2; r <= 2; r++) {
+        const rx = r * (band.thickness * 0.16);
+        ctx.beginPath();
+        for (let y = -spanH * 0.5; y <= spanH * 0.5; y += 24) {
+          const wave = Math.sin(y * 0.025 + state.time * 5 + r + band.phase) * 4;
+          if (y === -spanH * 0.5) ctx.moveTo(rx + wave, y);
+          else ctx.lineTo(rx + wave, y);
+        }
+        ctx.stroke();
+      }
+
+      // Leading warning edge glow before the band crosses
+      const leadX = band.direction * hw;
+      const warnX = leadX + band.direction * band.warningLead;
+      const warnGrad = ctx.createLinearGradient(leadX, 0, warnX, 0);
+      warnGrad.addColorStop(0, `rgba(255, 92, 112, ${(0.28 + pulse * 0.18).toFixed(3)})`);
+      warnGrad.addColorStop(1, "rgba(255, 168, 72, 0)");
+      ctx.fillStyle = warnGrad;
+      ctx.fillRect(
+        Math.min(leadX, warnX),
+        -spanH * 0.5,
+        Math.abs(band.warningLead),
+        spanH
+      );
+
+      ctx.strokeStyle = `rgba(255, 184, 72, ${(0.62 + pulse * 0.35).toFixed(3)})`;
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([12, 8]);
+      ctx.beginPath();
+      ctx.moveTo(leadX, -spanH * 0.5);
+      ctx.lineTo(leadX, spanH * 0.5);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 function render() {
   ctx.save();
   if (state.shake > 0.1) {
@@ -3079,6 +3225,7 @@ function render() {
   renderVents();
   renderLockSparks();
   renderRig();
+  renderDepthGradients();
   renderJudgementPopups();
   renderRhythmBar();
   ctx.restore();
