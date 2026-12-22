@@ -1354,7 +1354,7 @@ function renderVentPlume(vent, mouthY, shimmer) {
   );
   ctx.fill();
 
-  // Inner glowing orange-amber core
+  // Inner glowing core (turns green when unlocked)
   const orangeGrad = ctx.createRadialGradient(
     vent.x,
     mouthY + 2,
@@ -1363,9 +1363,15 @@ function renderVentPlume(vent, mouthY, shimmer) {
     mouthY - 28,
     vent.width * 0.55
   );
-  orangeGrad.addColorStop(0, `rgba(255, 168, 64, ${(0.58 + shimmer * 0.24).toFixed(3)})`);
-  orangeGrad.addColorStop(0.48, "rgba(255, 110, 42, 0.24)");
-  orangeGrad.addColorStop(1, "rgba(40, 180, 190, 0)");
+  if (vent.unlocked) {
+    orangeGrad.addColorStop(0, `rgba(92, 255, 148, ${(0.62 + shimmer * 0.24).toFixed(3)})`);
+    orangeGrad.addColorStop(0.48, "rgba(42, 210, 118, 0.28)");
+    orangeGrad.addColorStop(1, "rgba(20, 140, 80, 0)");
+  } else {
+    orangeGrad.addColorStop(0, `rgba(255, 168, 64, ${(0.58 + shimmer * 0.24).toFixed(3)})`);
+    orangeGrad.addColorStop(0.48, "rgba(255, 110, 42, 0.24)");
+    orangeGrad.addColorStop(1, "rgba(40, 180, 190, 0)");
+  }
   ctx.fillStyle = orangeGrad;
   ctx.beginPath();
   ctx.ellipse(
@@ -1436,8 +1442,8 @@ function renderVentChimney(vent, mouthY, shimmer) {
 
   // Inner vent throat glow
   const throatGrad = ctx.createRadialGradient(vent.x, mouthY + 2, 2, vent.x, mouthY + 4, topW * 0.85);
-  throatGrad.addColorStop(0, vent.unlocked ? "#7affd8" : "#ffba5a");
-  throatGrad.addColorStop(0.55, vent.unlocked ? "rgba(44, 210, 195, 0.65)" : "rgba(255, 102, 34, 0.62)");
+  throatGrad.addColorStop(0, vent.unlocked ? "#6effa0" : "#ffba5a");
+  throatGrad.addColorStop(0.55, vent.unlocked ? "rgba(44, 224, 118, 0.68)" : "rgba(255, 102, 34, 0.62)");
   throatGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
   ctx.fillStyle = throatGrad;
   ctx.beginPath();
@@ -1593,6 +1599,17 @@ function renderVentPinLock(vent, mouthY, shimmer) {
     ctx.beginPath();
     ctx.roundRect(px - 3, slotBottomY - pinH, 6, pinH, 2);
     ctx.fill();
+
+    // Mechanical seat flash when pin snaps in
+    if (pin.seatFlash > 0.05) {
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.fillStyle = `rgba(190, 255, 240, ${(pin.seatFlash * 0.65).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(px, slotBottomY - pinH * 0.5, 9 * pin.seatFlash + 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
 
     // Small pin cap highlight
     ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
@@ -2291,6 +2308,82 @@ function renderJudgementPopups() {
   ctx.restore();
 }
 
+function renderLockSparks() {
+  if (state.lockSparks.length === 0) return;
+
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (const s of state.lockSparks) {
+    const t = s.life / s.maxLife;
+    const alpha = Math.max(0, 1 - t);
+    ctx.fillStyle = s.color;
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.radius * (1 - t * 0.5), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function renderLockOpenBanner() {
+  const banner = state.lockBanner;
+  if (banner.timer <= 0) return;
+
+  const elapsed = banner.duration - banner.timer;
+  let alpha = 1;
+  let offsetY = 0;
+
+  if (elapsed < 0.18) {
+    const p = elapsed / 0.18;
+    alpha = p;
+    offsetY = (1 - p) * -18;
+  } else if (banner.timer < 0.35) {
+    const p = banner.timer / 0.35;
+    alpha = p;
+    offsetY = (1 - p) * -10;
+  }
+
+  const cx = CONFIG.WIDTH * 0.5;
+  const cy = 112 + offsetY;
+  const w = 310;
+  const h = 58;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  const grad = ctx.createLinearGradient(cx - w * 0.5, cy, cx + w * 0.5, cy);
+  grad.addColorStop(0, "rgba(8, 38, 28, 0.2)");
+  grad.addColorStop(0.2, "rgba(10, 48, 34, 0.92)");
+  grad.addColorStop(0.8, "rgba(10, 48, 34, 0.92)");
+  grad.addColorStop(1, "rgba(8, 38, 28, 0.2)");
+
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.roundRect(cx - w * 0.5, cy - h * 0.5, w, h, 6);
+  ctx.fill();
+
+  ctx.strokeStyle = "rgba(92, 255, 168, 0.85)";
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(cx - w * 0.42, cy - h * 0.5);
+  ctx.lineTo(cx + w * 0.42, cy - h * 0.5);
+  ctx.moveTo(cx - w * 0.42, cy + h * 0.5);
+  ctx.lineTo(cx + w * 0.42, cy + h * 0.5);
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#7effb2";
+  ctx.font = "800 22px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillText(banner.text, cx, cy - 8);
+
+  ctx.fillStyle = "#d9ffe9";
+  ctx.font = "600 11px 'Consolas', 'Courier New', monospace";
+  ctx.fillText(banner.subtext, cx, cy + 14);
+
+  ctx.restore();
+}
+
 function render() {
   ctx.save();
   if (state.shake > 0.1) {
@@ -2300,10 +2393,12 @@ function render() {
   }
   renderBackground();
   renderVents();
+  renderLockSparks();
   renderRig();
   renderJudgementPopups();
   renderRhythmBar();
   ctx.restore();
+  renderLockOpenBanner();
   renderStateView();
   renderDebugOverlay();
 }
