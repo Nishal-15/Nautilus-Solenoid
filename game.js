@@ -400,6 +400,49 @@ function updateEnvironment(dt) {
 }
 
 /* =========================================================
+   VENTS (SEABED CHIMNEYS + PLUMES + BUBBLES)
+   ========================================================= */
+function initVents() {
+  const rng = createSeededRng(5521);
+  state.vents = CONFIG.VENTS.map((cfg) => {
+    const bubbles = Array.from({ length: 9 }, () => ({
+      offsetX: (rng() - 0.5) * (cfg.width * 0.42),
+      offsetY: rng() * 115,
+      radius: 2 + rng() * 4.5,
+      speed: 30 + rng() * 38,
+      wobbleFreq: 1.4 + rng() * 1.8,
+      wobbleAmp: 5 + rng() * 9,
+      phase: rng() * Math.PI * 2,
+      alpha: 0.25 + rng() * 0.45,
+    }));
+
+    return {
+      x: cfg.x,
+      y: cfg.y,
+      radius: cfg.radius,
+      lockIndex: cfg.lockIndex,
+      unlocked: false,
+      width: cfg.width,
+      height: cfg.height,
+      pulsePhase: rng() * Math.PI * 2,
+      bubbles,
+    };
+  });
+}
+
+function updateVents(dt) {
+  for (const vent of state.vents) {
+    for (const b of vent.bubbles) {
+      b.offsetY += b.speed * dt;
+      if (b.offsetY > 135) {
+        b.offsetY = 0;
+        b.offsetX = Math.sin(state.time * 3.1 + b.phase + vent.lockIndex) * (vent.width * 0.16);
+      }
+    }
+  }
+}
+
+/* =========================================================
    INPUT
    ========================================================= */
 const input = {
@@ -507,6 +550,7 @@ function update(dt) {
 
   state.time += dt;
   updateEnvironment(dt);
+  updateVents(dt);
 }
 
 /* =========================================================
@@ -665,8 +709,187 @@ function renderDebugOverlay() {
   ctx.restore();
 }
 
+function renderVentPlume(vent, mouthY, shimmer) {
+  const plumeHeight = 96 + shimmer * 22;
+
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+
+  // Outer teal thermal plume
+  const tealGrad = ctx.createRadialGradient(
+    vent.x,
+    mouthY - 22,
+    4,
+    vent.x,
+    mouthY - plumeHeight * 0.55,
+    vent.width * 0.92
+  );
+  if (vent.unlocked) {
+    tealGrad.addColorStop(0, "rgba(85, 255, 210, 0.42)");
+    tealGrad.addColorStop(0.45, "rgba(42, 224, 210, 0.2)");
+    tealGrad.addColorStop(1, "rgba(20, 120, 140, 0)");
+  } else {
+    tealGrad.addColorStop(0, "rgba(48, 220, 215, 0.34)");
+    tealGrad.addColorStop(0.5, "rgba(26, 150, 175, 0.14)");
+    tealGrad.addColorStop(1, "rgba(12, 65, 95, 0)");
+  }
+  ctx.fillStyle = tealGrad;
+  ctx.beginPath();
+  ctx.ellipse(
+    vent.x + Math.sin(state.time * 1.9 + vent.pulsePhase) * 5,
+    mouthY - plumeHeight * 0.42,
+    vent.width * 0.62,
+    plumeHeight * 0.6,
+    0,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+
+  // Inner glowing orange-amber core
+  const orangeGrad = ctx.createRadialGradient(
+    vent.x,
+    mouthY + 2,
+    2,
+    vent.x,
+    mouthY - 28,
+    vent.width * 0.55
+  );
+  orangeGrad.addColorStop(0, `rgba(255, 168, 64, ${(0.58 + shimmer * 0.24).toFixed(3)})`);
+  orangeGrad.addColorStop(0.48, "rgba(255, 110, 42, 0.24)");
+  orangeGrad.addColorStop(1, "rgba(40, 180, 190, 0)");
+  ctx.fillStyle = orangeGrad;
+  ctx.beginPath();
+  ctx.ellipse(
+    vent.x,
+    mouthY - 16,
+    vent.width * 0.34,
+    36 + shimmer * 8,
+    0,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function renderVentChimney(vent, mouthY, shimmer) {
+  const hw = vent.width * 0.5;
+  const topW = hw * 0.62;
+  const baseY = vent.y + vent.height * 0.52;
+
+  // Chimney rock silhouette
+  const rockGrad = ctx.createLinearGradient(vent.x - hw, mouthY, vent.x + hw, baseY);
+  rockGrad.addColorStop(0, "#1d3145");
+  rockGrad.addColorStop(0.45, "#102030");
+  rockGrad.addColorStop(1, "#050b13");
+
+  ctx.fillStyle = rockGrad;
+  ctx.beginPath();
+  ctx.moveTo(vent.x - hw - 10, baseY);
+  ctx.lineTo(vent.x - hw * 0.88, mouthY + vent.height * 0.48);
+  ctx.lineTo(vent.x - topW - 4, mouthY + 12);
+  ctx.lineTo(vent.x - topW + 2, mouthY);
+  ctx.lineTo(vent.x - topW * 0.25, mouthY + 4);
+  ctx.lineTo(vent.x + topW * 0.28, mouthY - 2);
+  ctx.lineTo(vent.x + topW, mouthY + 3);
+  ctx.lineTo(vent.x + topW + 6, mouthY + 18);
+  ctx.lineTo(vent.x + hw * 0.92, mouthY + vent.height * 0.56);
+  ctx.lineTo(vent.x + hw + 12, baseY);
+  ctx.closePath();
+  ctx.fill();
+
+  // Rim highlight
+  ctx.strokeStyle = vent.unlocked
+    ? "rgba(88, 255, 206, 0.48)"
+    : "rgba(92, 168, 210, 0.28)";
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Cracked glowing fissures across the chimney face
+  const crackGlow = vent.unlocked
+    ? `rgba(92, 255, 214, ${(0.55 + shimmer * 0.35).toFixed(3)})`
+    : `rgba(255, 138, 56, ${(0.45 + shimmer * 0.35).toFixed(3)})`;
+
+  ctx.save();
+  ctx.strokeStyle = crackGlow;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(vent.x - topW * 0.4, mouthY + 6);
+  ctx.lineTo(vent.x - topW * 0.22, mouthY + 22);
+  ctx.lineTo(vent.x - topW * 0.52, mouthY + 36);
+  ctx.lineTo(vent.x - topW * 0.3, mouthY + 52);
+
+  ctx.moveTo(vent.x + topW * 0.32, mouthY + 5);
+  ctx.lineTo(vent.x + topW * 0.16, mouthY + 20);
+  ctx.lineTo(vent.x + topW * 0.42, mouthY + 34);
+  ctx.stroke();
+
+  // Inner vent throat glow
+  const throatGrad = ctx.createRadialGradient(vent.x, mouthY + 2, 2, vent.x, mouthY + 4, topW * 0.85);
+  throatGrad.addColorStop(0, vent.unlocked ? "#7affd8" : "#ffba5a");
+  throatGrad.addColorStop(0.55, vent.unlocked ? "rgba(44, 210, 195, 0.65)" : "rgba(255, 102, 34, 0.62)");
+  throatGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = throatGrad;
+  ctx.beginPath();
+  ctx.ellipse(vent.x, mouthY + 3, topW * 0.78, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle lock index indicator
+  ctx.fillStyle = vent.unlocked ? "#8affde" : "rgba(186, 224, 255, 0.75)";
+  ctx.font = "600 11px 'Consolas', 'Courier New', monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`0${vent.lockIndex + 1}`, vent.x, baseY - 14);
+  ctx.restore();
+}
+
+function renderVentBubbles(vent, mouthY) {
+  ctx.save();
+  for (const b of vent.bubbles) {
+    const progress = b.offsetY / 135;
+    const bx =
+      vent.x +
+      b.offsetX +
+      Math.sin(state.time * b.wobbleFreq + b.phase) * b.wobbleAmp * (0.4 + progress * 0.8);
+    const by = mouthY - 4 - b.offsetY;
+    const alpha = b.alpha * (1 - progress * 0.78);
+    const r = b.radius * (0.75 + progress * 0.45);
+
+    ctx.strokeStyle = vent.unlocked
+      ? `rgba(128, 255, 226, ${alpha.toFixed(3)})`
+      : `rgba(148, 232, 245, ${alpha.toFixed(3)})`;
+    ctx.fillStyle = `rgba(210, 248, 255, ${(alpha * 0.25).toFixed(3)})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(bx, by, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Small bubble specular dot
+    ctx.fillStyle = `rgba(255, 255, 255, ${(alpha * 0.65).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(bx - r * 0.3, by - r * 0.3, Math.max(0.7, r * 0.22), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function renderVents() {
+  for (const vent of state.vents) {
+    const shimmer = 0.5 + 0.5 * Math.sin(state.time * 3.1 + vent.pulsePhase);
+    const mouthY = vent.y - vent.height * 0.48;
+
+    renderVentPlume(vent, mouthY, shimmer);
+    renderVentBubbles(vent, mouthY);
+    renderVentChimney(vent, mouthY, shimmer);
+  }
+}
+
 function render() {
   renderBackground();
+  renderVents();
   renderStateView();
   renderDebugOverlay();
 }
@@ -694,6 +917,7 @@ function loop(timestamp) {
 
 function init() {
   initEnvironment();
+  initVents();
   bindInput();
   state.running = true;
   requestAnimationFrame(loop);
