@@ -181,6 +181,7 @@ const state = {
   vents: [],
   rig: null,
   depthGradients: [],
+  crushIntensity: 0,
   lockBanner: {
     text: "",
     subtext: "",
@@ -809,8 +810,42 @@ function initDepthGradients(lvl) {
   }));
 }
 
+function isPointInGradient(px, py, band) {
+  const hw = band.thickness * 0.5;
+  if (band.orientation === "horizontal") {
+    return Math.abs(py - band.pos) <= hw;
+  }
+  const cx = band.pos;
+  const cy = CONFIG.HEIGHT * 0.5;
+  const dx = px - cx;
+  const dy = py - cy;
+  const cos = Math.cos(-band.angle);
+  const sin = Math.sin(-band.angle);
+  const localX = dx * cos - dy * sin;
+  return Math.abs(localX) <= hw;
+}
+
+function getGradientAtPoint(px, py) {
+  for (const band of state.depthGradients) {
+    if (isPointInGradient(px, py, band)) {
+      return band;
+    }
+  }
+  return null;
+}
+
+function isVentBlockedByGradient(ventIndex) {
+  const vent = state.vents[ventIndex];
+  if (!vent || state.depthGradients.length === 0) return false;
+  return Boolean(getGradientAtPoint(vent.x, vent.y - 24));
+}
+
 function updateDepthGradients(dt) {
-  if (state.gameState !== GAME_STATES.PLAYING) return;
+  if (state.gameState !== GAME_STATES.PLAYING) {
+    state.crushIntensity = Math.max(0, state.crushIntensity - dt * 5);
+    return;
+  }
+
   for (const band of state.depthGradients) {
     band.pos += band.speed * band.direction * dt;
     if (band.direction > 0 && band.pos > band.maxPos) {
@@ -819,6 +854,26 @@ function updateDepthGradients(dt) {
       band.pos = band.maxPos;
     }
     band.hitFlash = Math.max(0, band.hitFlash - dt * 4);
+  }
+
+  // Rig vs. depth gradient crush collision
+  const hitBand = getGradientAtPoint(rig.x, rig.y);
+  if (hitBand) {
+    const damage = hitBand.damagePerSec * (rig.dashing ? 0.65 : 1) * dt;
+    rig.hull = Math.max(0, rig.hull - damage);
+    hitBand.hitFlash = 1;
+    state.crushIntensity = Math.min(1, state.crushIntensity + dt * 5.5);
+    state.shake = Math.max(state.shake, rig.dashing ? 6 : 4.5);
+
+    if (Math.random() < 0.28) {
+      spawnLockSparks(rig.x + (Math.random() - 0.5) * 44, rig.y + (Math.random() - 0.5) * 26, "#ff5c77");
+    }
+
+    if (rig.hull <= 0) {
+      setGameState(GAME_STATES.LOSE);
+    }
+  } else {
+    state.crushIntensity = Math.max(0, state.crushIntensity - dt * 3.8);
   }
 }
 
@@ -864,6 +919,14 @@ function firePulse(chamberIndex) {
   if (!canInteract()) return false;
   const ch = rig.chambers[chamberIndex];
   if (!ch || ch.cooldown > 0) return false;
+
+  // Block pulsing while a crushing gradient sits on the current vent
+  if (isVentBlockedByGradient(rig.currentVent)) {
+    ch.cooldown = 0.22;
+    state.shake = Math.max(state.shake, 3.5);
+    spawnJudgementPopup("ROUTE BLOCKED", CONFIG.COLORS.danger, rig.x, rig.y - 42, "WAIT OR DASH");
+    return false;
+  }
 
   const bcfg = getBatteryConfig();
   // Block pulses when Pulse Battery (A) is insufficient
@@ -936,6 +999,13 @@ function startTravelToVent(ventIndex, isDash) {
   const target = state.vents[ventIndex];
   const dist = Math.abs(target.x - rig.x);
   const dash = Boolean(isDash);
+  const blocked = isVentBlockedByGradient(ventIndex);
+
+  if (!dash && blocked) {
+    state.shake = Math.max(state.shake, 3);
+    spawnJudgementPopup("ROUTE BLOCKED", CONFIG.COLORS.danger, target.x, target.y - 98, "WAIT OR DASH");
+    return false;
+  }
 
   if (dash) {
     if (rig.dashCooldown > 0) {
@@ -2774,6 +2844,28 @@ function renderRig() {
   renderRigChamber(rig.chambers[0], -CONFIG.RIG.CHAMBER_OFFSET_X, 2);
   renderRigChamber(rig.chambers[1], CONFIG.RIG.CHAMBER_OFFSET_X, 2);
 
+  // Hull creaking / pressure stress lines when inside a depth gradient
+  if (state.crushIntensity > 0.08) {
+    const ci = state.crushIntensity;
+    ctx.strokeStyle = `rgba(255, 110, 128, ${(0.55 * ci).toFixed(3)})`;
+    ctx.lineWidth = 1.6;
+    const jit = Math.sin(state.time * 62) * 3;
+    ctx.beginPath();
+    ctx.moveTo(-26, -12 + jit);
+    ctx.lineTo(-14, -4);
+    ctx.lineTo(-20, 8 - jit);
+    ctx.moveTo(26, -8 - jit);
+    ctx.lineTo(15, 2);
+    ctx.lineTo(22, 12 + jit);
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(255, 92, 112, ${(0.38 * ci).toFixed(3)})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 48 + Math.sin(state.time * 36) * 4, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
   ctx.restore();
 }
 
@@ -3212,6 +3304,51 @@ function renderDepthGradients() {
     ctx.restore();
   }
   ctx.restore();
+
+  // ROUTE BLOCKED badge above any vent currently covered by a depth gradient
+  if (state.gameState === GAME_STATES.PLAYING) {
+    const blink = 0.65 + 0.35 * Math.sin(state.time * 10);
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i < state.vents.length; i++) {
+      if (!isVentBlockedByGradient(i)) continue;
+      const v = state.vents[i];
+      const by = v.y - v.height * 0.48 - 72;
+      ctx.fillStyle = `rgba(42, 6, 14, ${(0.84 * blink).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(255, 92, 119, ${(0.85 * blink).toFixed(3)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(v.x - 54, by - 11, 108, 22, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#ff8a9e";
+      ctx.font = "700 10px 'Consolas', 'Courier New', monospace";
+      ctx.fillText("ROUTE BLOCKED", v.x, by + 0.5);
+    }
+    ctx.restore();
+  }
+}
+
+function renderCrushVignette() {
+  if (state.crushIntensity <= 0.02) return;
+  const ci = state.crushIntensity;
+  const pulse = 0.8 + 0.2 * Math.sin(state.time * 24);
+  ctx.save();
+  const grad = ctx.createRadialGradient(
+    CONFIG.WIDTH * 0.5,
+    CONFIG.HEIGHT * 0.5,
+    180,
+    CONFIG.WIDTH * 0.5,
+    CONFIG.HEIGHT * 0.5,
+    560
+  );
+  grad.addColorStop(0, "rgba(180, 12, 32, 0)");
+  grad.addColorStop(1, `rgba(195, 16, 40, ${(0.48 * ci * pulse).toFixed(3)})`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  ctx.restore();
 }
 
 function render() {
@@ -3226,6 +3363,7 @@ function render() {
   renderLockSparks();
   renderRig();
   renderDepthGradients();
+  renderCrushVignette();
   renderJudgementPopups();
   renderRhythmBar();
   ctx.restore();
