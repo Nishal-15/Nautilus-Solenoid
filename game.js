@@ -205,6 +205,13 @@ const state = {
     introTimer: 0,
     introDuration: 2.8,
   },
+  audio: {
+    ctx: null,
+    muted: false,
+    noiseBuffer: null,
+    creakTimer: 0,
+    lowBattTimer: 0,
+  },
   camera: {
     x: 0,
     y: 0,
@@ -290,6 +297,139 @@ const rig = {
 };
 state.rig = rig;
 
+/* =========================================================
+   PROCEDURAL AUDIO (WEB AUDIO API)
+   ========================================================= */
+function ensureAudio() {
+  if (!state.audio.ctx) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    try {
+      state.audio.ctx = new AudioCtx();
+    } catch (_) {
+      return null;
+    }
+  }
+  if (state.audio.ctx.state === "suspended") {
+    state.audio.ctx.resume().catch(() => {});
+  }
+  return state.audio.ctx;
+}
+
+function getNoiseBuffer(ac) {
+  if (state.audio.noiseBuffer) return state.audio.noiseBuffer;
+  const len = ac.sampleRate * 0.6;
+  const buf = ac.createBuffer(1, len, ac.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  state.audio.noiseBuffer = buf;
+  return buf;
+}
+
+function playTone(freq, dur, type, gainPeak, freqEnd) {
+  if (state.audio.muted) return;
+  const ac = ensureAudio();
+  if (!ac) return;
+
+  const now = ac.currentTime;
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = type || "sine";
+  osc.frequency.setValueAtTime(freq, now);
+  if (freqEnd !== undefined) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + dur);
+  }
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(gainPeak, now + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+  osc.connect(gain);
+  gain.connect(ac.destination);
+  osc.start(now);
+  osc.stop(now + dur + 0.02);
+}
+
+function sfxMetronomeTick(isDownbeat) {
+  playTone(isDownbeat ? 920 : 660, 0.045, "triangle", isDownbeat ? 0.09 : 0.055, isDownbeat ? 520 : 420);
+}
+
+function sfxPulseJudgement(grade) {
+  if (grade === "PERFECT") {
+    playTone(220, 0.14, "sine", 0.22, 85);
+    playTone(587.3, 0.16, "triangle", 0.11, 659.3);
+  } else if (grade === "GOOD") {
+    playTone(170, 0.13, "sine", 0.18, 75);
+    playTone(440, 0.12, "triangle", 0.08, 466);
+  } else {
+    playTone(115, 0.2, "sawtooth", 0.14, 62);
+  }
+}
+
+function sfxLockOpen() {
+  const notes = [523.25, 659.25, 783.99, 1046.5];
+  notes.forEach((n, i) => {
+    setTimeout(() => playTone(n, 0.24, "triangle", 0.12), i * 65);
+  });
+}
+
+function sfxDashWhoosh() {
+  if (state.audio.muted) return;
+  const ac = ensureAudio();
+  if (!ac) return;
+
+  const now = ac.currentTime;
+  const src = ac.createBufferSource();
+  src.buffer = getNoiseBuffer(ac);
+
+  const filter = ac.createBiquadFilter();
+  filter.type = "bandpass";
+  filter.Q.value = 1.6;
+  filter.frequency.setValueAtTime(280, now);
+  filter.frequency.exponentialRampToValueAtTime(1400, now + 0.14);
+  filter.frequency.exponentialRampToValueAtTime(320, now + 0.32);
+
+  const gain = ac.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.22, now + 0.06);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(ac.destination);
+  src.start(now);
+  src.stop(now + 0.36);
+}
+
+function sfxHullCreak() {
+  playTone(72, 0.36, "sawtooth", 0.08, 44);
+  playTone(108, 0.28, "triangle", 0.04, 66);
+}
+
+function sfxLowBatteryBeep() {
+  playTone(980, 0.08, "square", 0.045, 740);
+}
+
+function sfxWinJingle() {
+  const notes = [392.0, 523.25, 659.25, 783.99, 1046.5];
+  notes.forEach((n, i) => {
+    setTimeout(() => playTone(n, 0.32, "triangle", 0.13), i * 85);
+  });
+}
+
+function sfxLoseJingle() {
+  const notes = [293.66, 261.63, 220.0, 164.81];
+  notes.forEach((n, i) => {
+    setTimeout(() => playTone(n, 0.36, "sawtooth", 0.09, n * 0.92), i * 110);
+  });
+}
+
+function toggleMute() {
+  state.audio.muted = !state.audio.muted;
+}
+
 function setGameState(nextState) {
   if (!Object.values(GAME_STATES).includes(nextState)) {
     console.warn(`Invalid gameState: ${nextState}`);
@@ -298,6 +438,12 @@ function setGameState(nextState) {
   if (state.gameState === nextState) return;
   state.gameState = nextState;
   state.stateTime = 0;
+
+  if (nextState === GAME_STATES.WIN) {
+    sfxWinJingle();
+  } else if (nextState === GAME_STATES.LOSE) {
+    sfxLoseJingle();
+  }
 }
 
 /* =========================================================
@@ -732,6 +878,7 @@ function setVentLockUnlocked(vent, unlocked) {
     const mouthY = vent.y - vent.height * 0.48;
     spawnLockSparks(vent.x, mouthY - 30, "#4dff9e");
     triggerLockOpenBanner(vent);
+    sfxLockOpen();
   } else {
     resetVentLockProgress(vent, false);
   }
@@ -912,6 +1059,12 @@ function updateDepthGradients(dt) {
 
     if (Math.random() < 0.28) {
       spawnLockSparks(rig.x + (Math.random() - 0.5) * 44, rig.y + (Math.random() - 0.5) * 26, "#ff5c77");
+    }
+
+    state.audio.creakTimer -= dt;
+    if (state.audio.creakTimer <= 0) {
+      sfxHullCreak();
+      state.audio.creakTimer = 0.65;
     }
 
     if (rig.hull <= 0) {
@@ -1116,6 +1269,7 @@ function startTravelToVent(ventIndex, isDash) {
     rig.dashing = true;
     rig.dashTrail = [];
     state.shake = Math.max(state.shake, 4);
+    sfxDashWhoosh();
   } else {
     const bcfg = getBatteryConfig();
     // Normal step uses flat Battery B drain
@@ -1288,6 +1442,16 @@ function updateRig(dt) {
     rig.batteries.a = Math.min(bcfg.max, rig.batteries.a + rateA * dt);
     rig.batteries.b = Math.min(bcfg.max, rig.batteries.b + rateB * dt);
 
+    if (rig.batteries.a / bcfg.max < 0.2 || rig.batteries.b / bcfg.max < 0.2) {
+      state.audio.lowBattTimer -= dt;
+      if (state.audio.lowBattTimer <= 0) {
+        sfxLowBatteryBeep();
+        state.audio.lowBattTimer = 1.1;
+      }
+    } else {
+      state.audio.lowBattTimer = 0.2;
+    }
+
     // Lose if both batteries are empty and no recharge is possible
     if (
       rig.batteries.a <= 0 &&
@@ -1375,6 +1539,7 @@ function judgePulse(chamberIndex) {
     state.rhythm.hitFlash = 1;
     state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
     resetVentLockProgress(vent, true);
+    sfxPulseJudgement("MISS");
     spawnJudgementPopup("MISS", CONFIG.COLORS.danger, popupX, popupY, "DOUBLE HIT");
     return;
   }
@@ -1393,6 +1558,7 @@ function judgePulse(chamberIndex) {
     state.rhythm.hitFlash = 1;
     state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
     resetVentLockProgress(vent, true);
+    sfxPulseJudgement("MISS");
     spawnJudgementPopup(
       "MISS",
       CONFIG.COLORS.danger,
@@ -1415,12 +1581,14 @@ function judgePulse(chamberIndex) {
     state.rhythm.hitFlash = 1;
     state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
     resetVentLockProgress(vent, true);
+    sfxPulseJudgement("MISS");
     spawnJudgementPopup("MISS", CONFIG.COLORS.danger, popupX, popupY, "WRONG NODE");
     return;
   }
 
   // Valid hit matching both beat window and chamber node
   lock.lastScoredBeat = nearestBeat;
+  sfxPulseJudgement(timingGrade);
   state.combo += 1;
   if (state.combo > state.maxCombo) {
     state.maxCombo = state.combo;
@@ -1499,6 +1667,9 @@ function updateRhythm(dt) {
   if (wholeBeat !== state.rhythm.lastWholeBeat) {
     state.rhythm.lastWholeBeat = wholeBeat;
     state.rhythm.tickFlash = 1; // visual metronome tick pulse
+    const vent = state.vents[state.rhythm.activeVentIndex];
+    const patLen = vent && vent.lock ? vent.lock.pattern.length : 4;
+    sfxMetronomeTick(wholeBeat % patLen === 0);
   } else {
     state.rhythm.tickFlash = Math.max(0, state.rhythm.tickFlash - dt * 4.5);
   }
@@ -1536,9 +1707,14 @@ function toCanvasCoords(clientX, clientY) {
 }
 
 function handleKeyDown(e) {
+  ensureAudio();
   if (e.code === "F3") {
     e.preventDefault();
     state.debug.showFps = !state.debug.showFps;
+    return;
+  }
+  if (e.code === "KeyK" && !e.repeat) {
+    toggleMute();
     return;
   }
 
@@ -1650,6 +1826,7 @@ function bindInput() {
   });
 
   canvas.addEventListener("mousedown", (e) => {
+    ensureAudio();
     const pos = toCanvasCoords(e.clientX, e.clientY);
     input.mouse.x = pos.x;
     input.mouse.y = pos.y;
@@ -2149,6 +2326,20 @@ function renderStateView() {
       setGameState(GAME_STATES.MENU);
     });
   }
+
+  // Always-accessible bottom-right mute toggle button
+  drawUiButton(
+    "btn_mute",
+    state.audio.muted ? "MUTE [K]" : "SFX [K]",
+    CONFIG.WIDTH - 92,
+    CONFIG.HEIGHT - 34,
+    80,
+    24,
+    { active: !state.audio.muted },
+    () => {
+      toggleMute();
+    }
+  );
 
   ctx.restore();
 }
