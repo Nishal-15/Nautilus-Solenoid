@@ -1,3 +1,35 @@
+/* ============================================================================
+   G1331: NAUTILUS SOLENOID
+   ----------------------------------------------------------------------------
+   A 2D pulse-driven abyssal strategy game in pure HTML5 Canvas + vanilla JS.
+
+   HOW TO PLAY
+   - Pilot a dual-chamber solenoid rig across hydrothermal trench vents.
+   - Match each vent lock's pin pattern by pulsing on the beat shown on the
+     bottom rhythm bar: solid cyan '1' = Chamber 1 (Left), amber '0' =
+     Chamber 2 (Right).
+   - Consecutive PERFECT hits refill a small amount of Battery A (+6A).
+   - In Level 2, moving crushing depth gradients drift across the route. Wait
+     for them to clear or high-speed dash through them (at a hull cost).
+
+   CONTROLS
+   - Move rig         : Left/Right Arrow, A/D, or Click a vent
+   - High-speed dash  : Double-tap Left/Right (or A/D), or Hold Shift + Click
+   - Pulse Chamber 1  : Space or Left-click (when not clicking another vent)
+   - Pulse Chamber 2  : Shift or Right-click
+   - Pause / Resume   : P or Esc
+   - Instant Restart  : R
+   - Next Level       : N (or Enter on Level Clear)
+   - Return to Menu   : M
+   - Mute / Unmute    : K (or bottom-right SFX button)
+
+   WIN / LOSE CONDITIONS
+   - Win  : Unlock every vent lock before the level timer reaches 00:00.
+   - Lose : Hull integrity reaches 0%, timer expires, or both batteries are
+            depleted with no recharge possible.
+   - Scope: Two levels, keyboard + mouse input, win/lose stats & star rating,
+            instant restart.
+   ============================================================================ */
 "use strict";
 
 /* =========================================================
@@ -12,7 +44,7 @@ const GAME_STATES = Object.freeze({
 });
 
 /* =========================================================
-   CONFIG
+   CONFIG (ALL TUNING VALUES)
    ========================================================= */
 const CONFIG = {
   WIDTH: 960,
@@ -35,11 +67,18 @@ const CONFIG = {
     PARALLAX_DRIFT: 10,
     SEABED_HEIGHT: 84,
   },
+  LIMITS: {
+    MAX_BALLAST: 60,
+    MAX_PULSES: 12,
+    MAX_DASH_TRAIL: 20,
+    MAX_SPARKS: 80,
+    MAX_BIO: 90,
+    MAX_POPUPS: 16,
+  },
   VENTS: [
-    { x: 185, y: 556, radius: 44, lockIndex: 0, width: 64, height: 68, pattern: [1, 0, 1] },
-    { x: 375, y: 548, radius: 44, lockIndex: 1, width: 70, height: 78, pattern: [1, 1, 0, 1] },
-    { x: 585, y: 550, radius: 44, lockIndex: 2, width: 68, height: 74, pattern: [0, 1, 1, 0, 1] },
-    { x: 775, y: 558, radius: 44, lockIndex: 3, width: 64, height: 66, pattern: [1, 0, 1, 1] },
+    { x: 240, y: 556, radius: 44, lockIndex: 0, width: 68, height: 72, pattern: [1, 0, 1] },
+    { x: 480, y: 548, radius: 44, lockIndex: 1, width: 72, height: 78, pattern: [1, 1, 0] },
+    { x: 720, y: 556, radius: 44, lockIndex: 2, width: 68, height: 72, pattern: [0, 1, 1] },
   ],
   RIG: {
     START_X: 480,
@@ -49,27 +88,29 @@ const CONFIG = {
     CHAMBER_W: 24,
     CHAMBER_H: 44,
     COIL_WINDINGS: 6,
-    TRAVEL_SPEED: 380,
-    TRAVEL_MIN_DURATION: 0.34,
-    DASH_SPEED: 940,
-    DASH_MIN_DURATION: 0.18,
-    DASH_COOLDOWN: 0.9,
-    DOUBLE_TAP_WINDOW: 0.28,
-    ALIGN_DURATION: 0.55,
-    CLICK_RADIUS: 58,
-    PULSE_COOLDOWN: 0.26,
+    TRAVEL_SPEED: 420,
+    TRAVEL_MIN_DURATION: 0.3,
+    DASH_SPEED: 980,
+    DASH_MIN_DURATION: 0.17,
+    DASH_COOLDOWN: 0.75,
+    DOUBLE_TAP_WINDOW: 0.3,
+    ALIGN_DURATION: 0.5,
+    CLICK_RADIUS: 60,
+    PULSE_COOLDOWN: 0.22,
     PULSE_ACTIVE_DURATION: 0.16,
-    PULSE_RECOIL: 7,
+    PULSE_RECOIL: 6,
   },
   RHYTHM: {
-    BPM: 96,
+    BPM: 72,
     BAR_WIDTH: 520,
     BAR_HEIGHT: 56,
     BAR_BOTTOM_MARGIN: 18,
-    HIT_LINE_RATIO: 0.28, // position from left of bar
-    HIT_WINDOW_BEATS: 0.24, // half-width of highlighted zone in beats
-    PERFECT_WINDOW_BEATS: 0.09,
-    GOOD_WINDOW_BEATS: 0.24,
+    HIT_LINE_RATIO: 0.28,
+    HIT_WINDOW_BEATS: 0.34,
+    PERFECT_WINDOW_BEATS: 0.16,
+    GOOD_WINDOW_BEATS: 0.34,
+    COMBO_REFILL_STREAK: 2,
+    COMBO_REFILL_AMOUNT: 6,
     VISIBLE_BEATS_AHEAD: 4,
     VISIBLE_BEATS_BEHIND: 1.2,
   },
@@ -77,13 +118,13 @@ const CONFIG = {
     MAX: 100,
     START_A: 100,
     START_B: 100,
-    DRAIN_PULSE: 18,
-    DRAIN_DASH: 24,
-    DASH_COST_PER_PX: 0.085,
-    RECHARGE_A_IDLE: 6,
-    RECHARGE_A_DOCKED: 16,
-    RECHARGE_B_IDLE: 5,
-    RECHARGE_B_DOCKED: 14,
+    DRAIN_PULSE: 8,
+    DRAIN_DASH: 12,
+    DASH_COST_PER_PX: 0.04,
+    RECHARGE_A_IDLE: 12,
+    RECHARGE_A_DOCKED: 28,
+    RECHARGE_B_IDLE: 11,
+    RECHARGE_B_DOCKED: 26,
   },
   HUD: {
     PADDING: 16,
@@ -103,76 +144,74 @@ const CONFIG = {
     OBJECTIVE_TEXT: "Unlock all vents",
     CONTROLS_HINT: "←/→ Move · 2×←/→ Dash · Space Node 1 · Shift Node 2 · P Pause · R Restart",
   },
+  LEVELS: [
+    {
+      id: 1,
+      name: "ABYSSAL VENT ARRAY",
+      objective: "Unlock all vents",
+      timeLimit: 150,
+      hasDepthGradients: false,
+      bpm: 72,
+      perfectWindow: 0.16,
+      goodWindow: 0.34,
+      hint: "Arrow keys to move, Space to pulse on the beat",
+      battery: {
+        max: 100,
+        startA: 100,
+        startB: 100,
+        drainPulse: 8,
+        drainDash: 12,
+        dashCostPerPx: 0.04,
+        rechargeAIdle: 12,
+        rechargeADocked: 28,
+        rechargeBIdle: 11,
+        rechargeBDocked: 26,
+      },
+      vents: [
+        { x: 240, y: 556, radius: 44, lockIndex: 0, width: 68, height: 72, pattern: [1, 0, 1] },
+        { x: 480, y: 548, radius: 44, lockIndex: 1, width: 72, height: 78, pattern: [1, 1, 0] },
+        { x: 720, y: 556, radius: 44, lockIndex: 2, width: 68, height: 72, pattern: [0, 1, 1] },
+      ],
+    },
+    {
+      id: 2,
+      name: "CRUSHING GRADIENT",
+      objective: "Unlock all vents",
+      timeLimit: 180,
+      hasDepthGradients: true,
+      bpm: 92,
+      perfectWindow: 0.12,
+      goodWindow: 0.28,
+      hint: "Double-tap ←/→ or Shift+Click to dash through pressure zones",
+      battery: {
+        max: 90,
+        startA: 90,
+        startB: 90,
+        drainPulse: 11,
+        drainDash: 16,
+        dashCostPerPx: 0.055,
+        rechargeAIdle: 9,
+        rechargeADocked: 22,
+        rechargeBIdle: 8,
+        rechargeBDocked: 20,
+      },
+      vents: [
+        { x: 135, y: 558, radius: 40, lockIndex: 0, width: 58, height: 64, pattern: [1, 0, 1, 0] },
+        { x: 308, y: 550, radius: 40, lockIndex: 1, width: 62, height: 72, pattern: [0, 1, 1, 0, 1] },
+        { x: 480, y: 546, radius: 40, lockIndex: 2, width: 64, height: 76, pattern: [1, 1, 0, 1, 0] },
+        { x: 652, y: 552, radius: 40, lockIndex: 3, width: 62, height: 70, pattern: [0, 1, 0, 1, 1] },
+        { x: 825, y: 558, radius: 40, lockIndex: 4, width: 58, height: 64, pattern: [1, 0, 1, 1, 0] },
+      ],
+      depthGradients: [
+        { orientation: "vertical", thickness: 96, speed: 48, direction: 1, startPos: -140, damagePerSec: 12, phase: 0 },
+        { orientation: "diagonal", thickness: 88, speed: 42, direction: -1, angle: 0.3, startPos: 1120, damagePerSec: 14, phase: 1.9 },
+        { orientation: "vertical", thickness: 84, speed: 56, direction: 1, startPos: -620, damagePerSec: 12, phase: 3.4 },
+      ],
+    },
+  ],
 };
 
-/* =========================================================
-   LEVELS
-   ========================================================= */
-const LEVELS = [
-  {
-    id: 1,
-    name: "ABYSSAL VENT ARRAY",
-    objective: "Unlock all vents",
-    timeLimit: 120,
-    hasDepthGradients: false,
-    bpm: 80,
-    perfectWindow: 0.14,
-    goodWindow: 0.3,
-    hint: "Arrow keys to move, Space to pulse on the beat",
-    battery: {
-      max: 100,
-      startA: 100,
-      startB: 100,
-      drainPulse: 12,
-      drainDash: 18,
-      dashCostPerPx: 0.06,
-      rechargeAIdle: 10,
-      rechargeADocked: 24,
-      rechargeBIdle: 9,
-      rechargeBDocked: 22,
-    },
-    vents: [
-      { x: 240, y: 556, radius: 44, lockIndex: 0, width: 68, height: 72, pattern: [1, 0, 1] },
-      { x: 480, y: 548, radius: 44, lockIndex: 1, width: 72, height: 78, pattern: [1, 1, 0] },
-      { x: 720, y: 556, radius: 44, lockIndex: 2, width: 68, height: 72, pattern: [0, 1, 1] },
-    ],
-  },
-  {
-    id: 2,
-    name: "CRUSHING GRADIENT",
-    objective: "Unlock all vents",
-    timeLimit: 150,
-    hasDepthGradients: true,
-    bpm: 114,
-    perfectWindow: 0.08,
-    goodWindow: 0.21,
-    hint: "Double-tap ←/→ or Shift+Click to dash through pressure zones",
-    battery: {
-      max: 80,
-      startA: 80,
-      startB: 80,
-      drainPulse: 15,
-      drainDash: 20,
-      dashCostPerPx: 0.075,
-      rechargeAIdle: 6,
-      rechargeADocked: 16,
-      rechargeBIdle: 5,
-      rechargeBDocked: 15,
-    },
-    vents: [
-      { x: 135, y: 558, radius: 40, lockIndex: 0, width: 58, height: 64, pattern: [1, 0, 1, 1, 0] },
-      { x: 308, y: 550, radius: 40, lockIndex: 1, width: 62, height: 72, pattern: [0, 1, 1, 0, 1, 0] },
-      { x: 480, y: 546, radius: 40, lockIndex: 2, width: 64, height: 76, pattern: [1, 1, 0, 1, 0, 1] },
-      { x: 652, y: 552, radius: 40, lockIndex: 3, width: 62, height: 70, pattern: [0, 1, 0, 1, 1] },
-      { x: 825, y: 558, radius: 40, lockIndex: 4, width: 58, height: 64, pattern: [1, 0, 0, 1, 1, 0] },
-    ],
-    depthGradients: [
-      { orientation: "vertical", thickness: 108, speed: 78, direction: 1, startPos: -140, damagePerSec: 22, phase: 0 },
-      { orientation: "diagonal", thickness: 100, speed: 62, direction: -1, angle: 0.34, startPos: 1120, damagePerSec: 26, phase: 1.9 },
-      { orientation: "vertical", thickness: 92, speed: 94, direction: 1, startPos: -620, damagePerSec: 24, phase: 3.4 },
-    ],
-  },
-];
+const LEVELS = CONFIG.LEVELS;
 
 /* =========================================================
    CANVAS SETUP
@@ -214,17 +253,11 @@ const state = {
     noiseBuffer: null,
     creakTimer: 0,
     lowBattTimer: 0,
+    timers: [],
   },
   camera: {
     x: 0,
     y: 0,
-  },
-  debug: {
-    showFps: false,
-    fps: 0,
-    dtMs: 0,
-    frameCount: 0,
-    fpsTimer: 0,
   },
   env: {
     backdrop: null,
@@ -246,6 +279,9 @@ const state = {
   lockSparks: [],
   rhythm: {
     beat: 0,
+    startMs: 0,
+    pauseStartMs: 0,
+    pausedAccumMs: 0,
     lastWholeBeat: -1,
     tickFlash: 0,
     hitFlash: 0,
@@ -371,10 +407,25 @@ function sfxPulseJudgement(grade) {
   }
 }
 
+function scheduleAudioTimer(fn, delayMs) {
+  const id = setTimeout(() => {
+    const idx = state.audio.timers.indexOf(id);
+    if (idx !== -1) state.audio.timers.splice(idx, 1);
+    fn();
+  }, delayMs);
+  state.audio.timers.push(id);
+}
+
+function clearAudioTimers() {
+  while (state.audio.timers.length > 0) {
+    clearTimeout(state.audio.timers.pop());
+  }
+}
+
 function sfxLockOpen() {
   const notes = [523.25, 659.25, 783.99, 1046.5];
   notes.forEach((n, i) => {
-    setTimeout(() => playTone(n, 0.24, "triangle", 0.12), i * 65);
+    scheduleAudioTimer(() => playTone(n, 0.24, "triangle", 0.12), i * 65);
   });
 }
 
@@ -418,14 +469,14 @@ function sfxLowBatteryBeep() {
 function sfxWinJingle() {
   const notes = [392.0, 523.25, 659.25, 783.99, 1046.5];
   notes.forEach((n, i) => {
-    setTimeout(() => playTone(n, 0.32, "triangle", 0.13), i * 85);
+    scheduleAudioTimer(() => playTone(n, 0.32, "triangle", 0.13), i * 85);
   });
 }
 
 function sfxLoseJingle() {
   const notes = [293.66, 261.63, 220.0, 164.81];
   notes.forEach((n, i) => {
-    setTimeout(() => playTone(n, 0.36, "sawtooth", 0.09, n * 0.92), i * 110);
+    scheduleAudioTimer(() => playTone(n, 0.36, "sawtooth", 0.09, n * 0.92), i * 110);
   });
 }
 
@@ -434,14 +485,26 @@ function toggleMute() {
 }
 
 function setGameState(nextState) {
-  if (!Object.values(GAME_STATES).includes(nextState)) {
-    console.warn(`Invalid gameState: ${nextState}`);
-    return;
-  }
+  if (!Object.values(GAME_STATES).includes(nextState)) return;
   if (state.gameState === nextState) return;
+
+  const nowMs = performance.now();
+  const prevState = state.gameState;
+
+  // Pause & resume the timestamp-based rhythm clock accurately
+  if (nextState === GAME_STATES.PAUSED && prevState === GAME_STATES.PLAYING) {
+    state.rhythm.pauseStartMs = nowMs;
+  } else if (prevState === GAME_STATES.PAUSED && nextState === GAME_STATES.PLAYING) {
+    if (state.rhythm.pauseStartMs > 0) {
+      state.rhythm.pausedAccumMs += nowMs - state.rhythm.pauseStartMs;
+      state.rhythm.pauseStartMs = 0;
+    }
+    state.lastTimestamp = nowMs;
+  }
+
   state.gameState = nextState;
   state.stateTime = 0;
-  state.ui.stateFade = 0.65; // smooth transition fade between states
+  state.ui.stateFade = 0.65;
 
   if (nextState === GAME_STATES.WIN) {
     sfxWinJingle();
@@ -847,6 +910,7 @@ function resetVentLockProgress(vent, withBuzz) {
 
 function spawnLockSparks(x, y, color) {
   for (let i = 0; i < 12; i++) {
+    if (state.lockSparks.length >= CONFIG.LIMITS.MAX_SPARKS) break;
     const angle = -Math.PI + Math.random() * Math.PI * 2;
     const speed = 40 + Math.random() * 95;
     state.lockSparks.push({
@@ -1139,6 +1203,9 @@ function updatePolishEffects(dt) {
 function loadLevel(index) {
   const safeIdx = Math.max(0, Math.min(LEVELS.length - 1, index));
   const lvl = LEVELS[safeIdx];
+  clearAudioTimers();
+  state.audio.creakTimer = 0;
+  state.audio.lowBattTimer = 0;
   state.levelIndex = safeIdx;
   state.level = lvl.id;
   state.elapsed = 0;
@@ -1146,6 +1213,7 @@ function loadLevel(index) {
   state.lockSparks = [];
   state.ui.bioParticles = [];
   state.ui.bubbleTrailTimer = 0;
+  state.ui.introTimer = 0;
   state.lockBanner.timer = 0;
   state.shake = 0;
   state.crushIntensity = 0;
@@ -1267,6 +1335,9 @@ function firePulse(chamberIndex) {
     };
   });
 
+  if (rig.pulseEffects.length >= CONFIG.LIMITS.MAX_PULSES) {
+    rig.pulseEffects.shift();
+  }
   rig.pulseEffects.push({
     x: pos.x,
     y: pos.y,
@@ -1382,6 +1453,7 @@ function findVentAt(x, y) {
 
 function spawnBallastBurst(x, y) {
   for (let i = 0; i < 18; i++) {
+    if (rig.ballastParticles.length >= CONFIG.LIMITS.MAX_BALLAST) break;
     const angle = Math.PI * 0.15 + Math.random() * Math.PI * 0.7;
     const speed = 35 + Math.random() * 85;
     rig.ballastParticles.push({
@@ -1443,6 +1515,9 @@ function updateRig(dt) {
     rig.thrusterBurst = rig.dashing ? 1.45 : 0.65;
 
     if (rig.dashing) {
+      if (rig.dashTrail.length >= CONFIG.LIMITS.MAX_DASH_TRAIL) {
+        rig.dashTrail.shift();
+      }
       rig.dashTrail.push({
         x: rig.x,
         y: rig.y + Math.sin(state.time * 2.4) * 5,
@@ -1554,6 +1629,9 @@ function getTimingWindows() {
 
 function resetRhythm() {
   state.rhythm.beat = 0;
+  state.rhythm.startMs = performance.now();
+  state.rhythm.pauseStartMs = 0;
+  state.rhythm.pausedAccumMs = 0;
   state.rhythm.lastWholeBeat = -1;
   state.rhythm.tickFlash = 1;
   state.rhythm.hitFlash = 0;
@@ -1567,6 +1645,9 @@ function resetRhythm() {
 }
 
 function spawnJudgementPopup(label, color, x, y, subtext) {
+  if (state.rhythm.popups.length >= CONFIG.LIMITS.MAX_POPUPS) {
+    state.rhythm.popups.shift();
+  }
   state.rhythm.popups.push({
     label,
     subtext: subtext || "",
@@ -1662,9 +1743,9 @@ function judgePulse(chamberIndex) {
     state.perfectStreak += 1;
     const chPos = getChamberWorldPos(chamberIndex);
     spawnBioBurst(chPos.x, chPos.y, 16);
-    if (state.perfectStreak >= 2) {
+    if (state.perfectStreak >= CONFIG.RHYTHM.COMBO_REFILL_STREAK) {
       const bcfg = getBatteryConfig();
-      const bonus = 6;
+      const bonus = CONFIG.RHYTHM.COMBO_REFILL_AMOUNT;
       rig.batteries.a = Math.min(bcfg.max, rig.batteries.a + bonus);
       bonusText = ` +${bonus}A`;
     }
@@ -1725,7 +1806,10 @@ function updateRhythm(dt) {
     state.rhythm.activeVentIndex = targetIdx;
   }
 
-  state.rhythm.beat += getBeatsPerSecond() * dt;
+  // Timestamp-based beat calculation prevents drift when tab is hidden
+  const nowMs = performance.now();
+  const elapsedSec = Math.max(0, (nowMs - state.rhythm.startMs - state.rhythm.pausedAccumMs) / 1000);
+  state.rhythm.beat = elapsedSec * getBeatsPerSecond();
 
   const wholeBeat = Math.floor(state.rhythm.beat);
   if (wholeBeat !== state.rhythm.lastWholeBeat) {
@@ -1764,19 +1848,16 @@ const input = {
 
 function toCanvasCoords(clientX, clientY) {
   const rect = canvas.getBoundingClientRect();
+  const rw = rect.width || CONFIG.WIDTH;
+  const rh = rect.height || CONFIG.HEIGHT;
   return {
-    x: ((clientX - rect.left) / rect.width) * CONFIG.WIDTH,
-    y: ((clientY - rect.top) / rect.height) * CONFIG.HEIGHT,
+    x: ((clientX - rect.left) / rw) * CONFIG.WIDTH,
+    y: ((clientY - rect.top) / rh) * CONFIG.HEIGHT,
   };
 }
 
 function handleKeyDown(e) {
   ensureAudio();
-  if (e.code === "F3") {
-    e.preventDefault();
-    state.debug.showFps = !state.debug.showFps;
-    return;
-  }
   if (e.code === "KeyK" && !e.repeat) {
     toggleMute();
     return;
@@ -1858,9 +1939,18 @@ function bindInput() {
     input.keys.delete(e.code);
   });
 
-  window.addEventListener("blur", () => {
+  const clearHeldInputs = () => {
     input.keys.clear();
     input.mouse.down = false;
+    rig.lastTapDir = 0;
+  };
+
+  window.addEventListener("blur", clearHeldInputs);
+  document.addEventListener("visibilitychange", () => {
+    clearHeldInputs();
+    if (document.hidden && state.gameState === GAME_STATES.PLAYING) {
+      setGameState(GAME_STATES.PAUSED);
+    }
   });
 
   canvas.addEventListener("mousemove", (e) => {
@@ -1942,18 +2032,6 @@ function bindInput() {
 /* =========================================================
    UPDATE
    ========================================================= */
-function updateDebugFps(rawDt) {
-  state.debug.dtMs = Math.min(rawDt, CONFIG.MAX_DT) * 1000;
-  state.debug.frameCount += 1;
-  state.debug.fpsTimer += rawDt;
-
-  if (state.debug.fpsTimer >= 0.25) {
-    state.debug.fps = Math.round(state.debug.frameCount / state.debug.fpsTimer);
-    state.debug.frameCount = 0;
-    state.debug.fpsTimer = 0;
-  }
-}
-
 function update(dt) {
   state.stateTime += dt;
 
@@ -2277,7 +2355,7 @@ function renderStateView() {
         "Shift / Right-click : Fire Chamber 2 (matches beat '0')",
         "Consecutive PERFECT hits refill Battery A (+6A)",
         "Level 2 depth gradients crush hull — wait or dash through!",
-        "P / Esc : Pause   ·   R : Restart   ·   F3 : FPS Overlay",
+        "P / Esc : Pause   ·   R : Restart   ·   M : Menu   ·   K : Mute",
       ];
 
       ctx.textAlign = "left";
@@ -2330,7 +2408,7 @@ function renderStateView() {
 
       ctx.fillStyle = CONFIG.COLORS.textMuted;
       ctx.font = "11px 'Consolas', 'Courier New', monospace";
-      ctx.fillText("ENTER: START  ·  H: HOW TO PLAY  ·  F3: FPS", cx, cy + 166);
+      ctx.fillText("ENTER: START  ·  H: HOW TO PLAY  ·  K: MUTE", cx, cy + 166);
     }
   } else if (state.gameState === GAME_STATES.PAUSED) {
     ctx.fillStyle = "rgba(2, 8, 18, 0.72)";
@@ -2411,29 +2489,6 @@ function renderStateView() {
     }
   );
 
-  ctx.restore();
-}
-
-function renderDebugOverlay() {
-  if (!state.debug.showFps) return;
-
-  const boxW = 178;
-  const x = CONFIG.WIDTH - boxW - 12;
-  const y = 104;
-  ctx.save();
-  ctx.fillStyle = "rgba(2, 10, 22, 0.82)";
-  ctx.strokeStyle = "rgba(76, 230, 255, 0.45)";
-  ctx.lineWidth = 1;
-  ctx.fillRect(x, y, boxW, 64);
-  ctx.strokeRect(x, y, boxW, 64);
-
-  ctx.fillStyle = CONFIG.COLORS.accent;
-  ctx.font = "600 12px 'Consolas', 'Courier New', monospace";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "top";
-  ctx.fillText(`FPS   : ${state.debug.fps}`, x + 10, y + 8);
-  ctx.fillText(`DT    : ${state.debug.dtMs.toFixed(1)} ms`, x + 10, y + 25);
-  ctx.fillText(`STATE : ${state.gameState}`, x + 10, y + 42);
   ctx.restore();
 }
 
@@ -4152,7 +4207,6 @@ function render() {
   renderLevelIntroCard();
   renderStateView();
   renderStateFade();
-  renderDebugOverlay();
 }
 
 /* =========================================================
@@ -4169,7 +4223,6 @@ function loop(timestamp) {
   state.lastTimestamp = timestamp;
   const dt = Math.min(rawDt, CONFIG.MAX_DT);
 
-  updateDebugFps(rawDt);
   update(dt);
   render();
 
