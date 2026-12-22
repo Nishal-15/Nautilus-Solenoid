@@ -195,6 +195,7 @@ const state = {
   combo: 0,
   maxCombo: 0,
   perfectStreak: 0,
+  loseReason: "",
   lastTimestamp: 0,
   running: false,
   ui: {
@@ -914,6 +915,7 @@ function updateDepthGradients(dt) {
     }
 
     if (rig.hull <= 0) {
+      state.loseReason = "HULL BREACH";
       setGameState(GAME_STATES.LOSE);
     }
   } else {
@@ -931,6 +933,8 @@ function loadLevel(index) {
   state.lockSparks = [];
   state.lockBanner.timer = 0;
   state.shake = 0;
+  state.crushIntensity = 0;
+  state.loseReason = "";
   state.combo = 0;
   state.maxCombo = 0;
   state.perfectStreak = 0;
@@ -939,6 +943,22 @@ function loadLevel(index) {
   initDepthGradients(lvl);
   initRig();
   resetRhythm();
+}
+
+function getAccuracyPercent() {
+  const s = state.rhythm.stats;
+  const total = s.perfect + s.good + s.miss;
+  if (total === 0) return 0;
+  return Math.round(((s.perfect + s.good) / total) * 100);
+}
+
+function getStarRating() {
+  const acc = getAccuracyPercent();
+  const hullPct = Math.round(rig.hull);
+  let stars = 1;
+  if (acc >= 70 && hullPct >= 40) stars = 2;
+  if (acc >= 90 && hullPct >= 75) stars = 3;
+  return stars;
 }
 
 function loadUnlockedProgress() {
@@ -1267,6 +1287,17 @@ function updateRig(dt) {
     const rateB = rig.docked ? bcfg.rechargeBDocked : bcfg.rechargeBIdle;
     rig.batteries.a = Math.min(bcfg.max, rig.batteries.a + rateA * dt);
     rig.batteries.b = Math.min(bcfg.max, rig.batteries.b + rateB * dt);
+
+    // Lose if both batteries are empty and no recharge is possible
+    if (
+      rig.batteries.a <= 0 &&
+      rig.batteries.b <= 0 &&
+      rateA <= 0 &&
+      rateB <= 0
+    ) {
+      state.loseReason = "POWER DEPLETED";
+      setGameState(GAME_STATES.LOSE);
+    }
   }
 
   // Smooth visual drain/charge animation values
@@ -1544,7 +1575,16 @@ function handleKeyDown(e) {
         state.gameState === GAME_STATES.PAUSED)
     ) {
       resetLevel();
+      state.ui.introTimer = 0; // instant restart
       setGameState(GAME_STATES.PLAYING);
+    } else if (
+      e.code === "KeyM" &&
+      (state.gameState === GAME_STATES.WIN ||
+        state.gameState === GAME_STATES.LOSE ||
+        state.gameState === GAME_STATES.PAUSED)
+    ) {
+      state.ui.showHowTo = false;
+      setGameState(GAME_STATES.MENU);
     } else if (state.gameState === GAME_STATES.PLAYING) {
       if (state.ui.introTimer > 0) {
         state.ui.introTimer = 0;
@@ -1688,6 +1728,7 @@ function update(dt) {
       state.elapsed += dt;
       state.timeRemaining = Math.max(0, state.timeRemaining - dt);
       if (state.timeRemaining <= 0) {
+        state.loseReason = "TIME EXPIRED";
         setGameState(GAME_STATES.LOSE);
         return;
       }
@@ -1862,6 +1903,79 @@ function renderLevelIntroCard() {
   ctx.restore();
 }
 
+function drawStarShape(cx, cy, outerR, innerR, filled) {
+  ctx.save();
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const px = cx + Math.cos(angle) * r;
+    const py = cy + Math.sin(angle) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  if (filled) {
+    ctx.fillStyle = "#ffd15c";
+    ctx.fill();
+    ctx.strokeStyle = "#fff1b8";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = "rgba(18, 36, 54, 0.7)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(120, 165, 200, 0.45)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function renderEndStatsPanel(cx, cy, isWin) {
+  const acc = getAccuracyPercent();
+  const hullPct = Math.round(rig.hull);
+  const stars = isWin ? getStarRating() : 0;
+
+  if (isWin) {
+    for (let i = 0; i < 3; i++) {
+      drawStarShape(cx + (i - 1) * 42, cy - 52, 16, 7.5, i < stars);
+    }
+  }
+
+  const pw = 360;
+  const ph = 72;
+  const px = cx - pw * 0.5;
+  const py = cy - 26;
+  ctx.fillStyle = "rgba(4, 14, 28, 0.88)";
+  ctx.strokeStyle = isWin ? "rgba(92, 255, 168, 0.45)" : "rgba(255, 92, 119, 0.45)";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(px, py, pw, ph, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  const items = [
+    { label: "TIME", value: formatTimer(state.elapsed) },
+    { label: "ACCURACY", value: `${acc}%` },
+    { label: "BEST COMBO", value: `×${state.maxCombo}` },
+    { label: "HULL LEFT", value: `${hullPct}%` },
+  ];
+
+  const colW = pw / items.length;
+  items.forEach((item, i) => {
+    const ix = px + colW * i + colW * 0.5;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.font = "600 9px 'Consolas', 'Courier New', monospace";
+    ctx.fillStyle = "#8cb4d6";
+    ctx.fillText(item.label, ix, py + 16);
+
+    ctx.font = "700 15px 'Consolas', 'Courier New', monospace";
+    ctx.fillStyle = "#e8f6ff";
+    ctx.fillText(item.value, ix, py + 34);
+  });
+}
+
 function renderStateView() {
   state.ui.buttons = [];
   const cx = CONFIG.WIDTH / 2;
@@ -1991,56 +2105,46 @@ function renderStateView() {
       setGameState(GAME_STATES.MENU);
     });
   } else if (state.gameState === GAME_STATES.WIN) {
-    ctx.fillStyle = "rgba(2, 16, 18, 0.78)";
+    ctx.fillStyle = "rgba(2, 16, 18, 0.8)";
     ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
     const hasNext = state.levelIndex < LEVELS.length - 1;
     ctx.fillStyle = CONFIG.COLORS.success;
     ctx.font = "800 34px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText(hasNext ? `LEVEL ${state.level} CLEARED` : "LOCK SEQUENCE COMPLETE", cx, cy - 72);
+    ctx.fillText(hasNext ? `LEVEL ${state.level} CLEARED` : "LOCK SEQUENCE COMPLETE", cx, cy - 108);
 
-    ctx.fillStyle = "#c8f8e4";
-    ctx.font = "600 13px 'Consolas', 'Courier New', monospace";
-    ctx.fillText(
-      `TIME ${formatTimer(state.elapsed)}  ·  MAX COMBO ×${state.maxCombo}  ·  PERF ${state.rhythm.stats.perfect}`,
-      cx,
-      cy - 34
-    );
+    renderEndStatsPanel(cx, cy - 4, true);
 
     if (hasNext) {
-      drawUiButton("btn_next", "NEXT: LEVEL 2", cx - 120, cy + 2, 240, 42, { primary: true }, () => {
+      drawUiButton("btn_next", "NEXT LEVEL (N)", cx - 120, cy + 56, 240, 40, { primary: true }, () => {
         startLevel(state.levelIndex + 1);
       });
     }
-    drawUiButton("btn_win_restart", "REPLAY (R)", cx - 110, cy + (hasNext ? 56 : 8), 220, 36, {}, () => {
+    drawUiButton("btn_win_restart", "REPLAY (R)", cx - 110, cy + (hasNext ? 106 : 60), 220, 34, {}, () => {
       resetLevel();
+      state.ui.introTimer = 0;
       setGameState(GAME_STATES.PLAYING);
     });
-    drawUiButton("btn_win_menu", "TITLE MENU", cx - 110, cy + (hasNext ? 102 : 54), 220, 36, {}, () => {
+    drawUiButton("btn_win_menu", "TITLE MENU (M)", cx - 110, cy + (hasNext ? 148 : 102), 220, 34, {}, () => {
       state.ui.showHowTo = false;
       setGameState(GAME_STATES.MENU);
     });
   } else if (state.gameState === GAME_STATES.LOSE) {
-    ctx.fillStyle = "rgba(20, 4, 10, 0.78)";
+    ctx.fillStyle = "rgba(20, 4, 10, 0.8)";
     ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
     ctx.fillStyle = CONFIG.COLORS.danger;
     ctx.font = "800 34px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText(state.timeRemaining <= 0 ? "TIME EXPIRED" : "HULL BREACH", cx, cy - 66);
+    ctx.fillText(state.loseReason || (state.timeRemaining <= 0 ? "TIME EXPIRED" : "HULL BREACH"), cx, cy - 92);
 
-    ctx.fillStyle = "#ffd0d8";
-    ctx.font = "600 13px 'Consolas', 'Courier New', monospace";
-    ctx.fillText(
-      `LOCKS ${state.vents.filter((v) => v.unlocked).length}/${state.vents.length}  ·  MAX COMBO ×${state.maxCombo}`,
-      cx,
-      cy - 30
-    );
+    renderEndStatsPanel(cx, cy - 4, false);
 
-    drawUiButton("btn_lose_retry", "RETRY (R)", cx - 110, cy + 6, 220, 42, { primary: true }, () => {
+    drawUiButton("btn_lose_retry", "RETRY (R)", cx - 110, cy + 62, 220, 40, { primary: true }, () => {
       resetLevel();
+      state.ui.introTimer = 0;
       setGameState(GAME_STATES.PLAYING);
     });
-    drawUiButton("btn_lose_menu", "TITLE MENU", cx - 110, cy + 60, 220, 36, {}, () => {
+    drawUiButton("btn_lose_menu", "TITLE MENU (M)", cx - 110, cy + 112, 220, 34, {}, () => {
       state.ui.showHowTo = false;
       setGameState(GAME_STATES.MENU);
     });
