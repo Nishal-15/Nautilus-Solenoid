@@ -69,6 +69,17 @@ const CONFIG = {
     VISIBLE_BEATS_AHEAD: 4,
     VISIBLE_BEATS_BEHIND: 1.2,
   },
+  BATTERY: {
+    MAX: 100,
+    START_A: 100,
+    START_B: 100,
+    DRAIN_PULSE: 18,
+    DRAIN_DASH: 34,
+    RECHARGE_A_IDLE: 6,
+    RECHARGE_A_DOCKED: 16,
+    RECHARGE_B_IDLE: 5,
+    RECHARGE_B_DOCKED: 14,
+  },
 };
 
 /* =========================================================
@@ -154,6 +165,12 @@ const rig = {
   ballastParticles: [],
   pulseEffects: [],
   recoilY: 0,
+  batteries: {
+    a: CONFIG.BATTERY.START_A, // Pulse Battery
+    b: CONFIG.BATTERY.START_B, // Dash Battery
+    noPowerTimer: 0,
+    noPowerLabel: "",
+  },
 };
 state.rig = rig;
 
@@ -663,6 +680,12 @@ function initRig() {
   rig.ballastParticles = [];
   rig.pulseEffects = [];
   rig.recoilY = 0;
+  rig.batteries = {
+    a: CONFIG.BATTERY.START_A,
+    b: CONFIG.BATTERY.START_B,
+    noPowerTimer: 0,
+    noPowerLabel: "",
+  };
 }
 
 function getChamberWorldPos(chamberIndex) {
@@ -673,10 +696,27 @@ function getChamberWorldPos(chamberIndex) {
   };
 }
 
+function triggerNoPowerFizzle(label, x, y) {
+  rig.batteries.noPowerTimer = 0.45;
+  rig.batteries.noPowerLabel = label;
+  spawnLockSparks(x, y, "#ff6b7d");
+  spawnJudgementPopup("NO POWER", CONFIG.COLORS.danger, x, y - 34, label);
+}
+
 function firePulse(chamberIndex) {
   if (!canInteract()) return false;
   const ch = rig.chambers[chamberIndex];
   if (!ch || ch.cooldown > 0) return false;
+
+  // Block pulses when Pulse Battery (A) is insufficient
+  if (rig.batteries.a < CONFIG.BATTERY.DRAIN_PULSE) {
+    const pos = getChamberWorldPos(chamberIndex);
+    ch.cooldown = 0.2;
+    triggerNoPowerFizzle("BATT A EMPTY", pos.x, pos.y);
+    return false;
+  }
+
+  rig.batteries.a = Math.max(0, rig.batteries.a - CONFIG.BATTERY.DRAIN_PULSE);
 
   ch.cooldown = CONFIG.RIG.PULSE_COOLDOWN;
   ch.activeTimer = CONFIG.RIG.PULSE_ACTIVE_DURATION;
@@ -725,6 +765,14 @@ function startTravelToVent(ventIndex) {
   if (!canInteract()) return false;
   if (ventIndex < 0 || ventIndex >= state.vents.length) return false;
   if (ventIndex === rig.currentVent) return false;
+
+  // Block dashing when Dash Battery (B) is insufficient
+  if (rig.batteries.b < CONFIG.BATTERY.DRAIN_DASH) {
+    triggerNoPowerFizzle("BATT B EMPTY", rig.x, rig.y + 18);
+    return false;
+  }
+
+  rig.batteries.b = Math.max(0, rig.batteries.b - CONFIG.BATTERY.DRAIN_DASH);
 
   const target = state.vents[ventIndex];
   const dist = Math.abs(target.x - rig.x);
@@ -849,6 +897,18 @@ function updateRig(dt) {
     if (p.life >= p.maxLife) {
       rig.ballastParticles.splice(i, 1);
     }
+  }
+
+  // Dual-battery recharge (slower when idle/travelling, faster when docked)
+  if (state.gameState === GAME_STATES.PLAYING) {
+    const rateA = rig.docked ? CONFIG.BATTERY.RECHARGE_A_DOCKED : CONFIG.BATTERY.RECHARGE_A_IDLE;
+    const rateB = rig.docked ? CONFIG.BATTERY.RECHARGE_B_DOCKED : CONFIG.BATTERY.RECHARGE_B_IDLE;
+    rig.batteries.a = Math.min(CONFIG.BATTERY.MAX, rig.batteries.a + rateA * dt);
+    rig.batteries.b = Math.min(CONFIG.BATTERY.MAX, rig.batteries.b + rateB * dt);
+  }
+
+  if (rig.batteries.noPowerTimer > 0) {
+    rig.batteries.noPowerTimer = Math.max(0, rig.batteries.noPowerTimer - dt);
   }
 }
 
