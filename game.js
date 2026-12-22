@@ -191,11 +191,19 @@ const state = {
   timeRemaining: 120,
   level: 1,
   levelIndex: 0,
+  unlockedLevel: 1,
   combo: 0,
   maxCombo: 0,
   perfectStreak: 0,
   lastTimestamp: 0,
   running: false,
+  ui: {
+    buttons: [],
+    hoveredId: null,
+    showHowTo: false,
+    introTimer: 0,
+    introDuration: 2.8,
+  },
   camera: {
     x: 0,
     y: 0,
@@ -933,8 +941,37 @@ function loadLevel(index) {
   resetRhythm();
 }
 
+function loadUnlockedProgress() {
+  try {
+    const saved = Number(localStorage.getItem("g1331_unlocked_level"));
+    if (Number.isFinite(saved) && saved >= 1) {
+      state.unlockedLevel = Math.min(LEVELS.length, Math.floor(saved));
+    }
+  } catch (_) {
+    // Ignore storage errors in restricted environments
+  }
+}
+
+function saveUnlockedProgress() {
+  try {
+    localStorage.setItem("g1331_unlocked_level", String(state.unlockedLevel));
+  } catch (_) {
+    // Ignore storage errors
+  }
+}
+
+function startLevel(index) {
+  const lvl = LEVELS[index];
+  if (!lvl || lvl.id > state.unlockedLevel) return;
+  loadLevel(index);
+  state.ui.showHowTo = false;
+  state.ui.introTimer = state.ui.introDuration;
+  setGameState(GAME_STATES.PLAYING);
+}
+
 function resetLevel() {
   loadLevel(state.levelIndex);
+  state.ui.introTimer = 1.6;
 }
 
 function getChamberWorldPos(chamberIndex) {
@@ -1405,6 +1442,10 @@ function judgePulse(chamberIndex) {
     setVentLockUnlocked(vent, true);
     spawnJudgementPopup("UNLOCKED", "#7affd8", popupX, popupY - 26, `VENT 0${vent.lockIndex + 1}`);
     if (state.vents.every((v) => v.unlocked)) {
+      if (state.level < LEVELS.length && state.unlockedLevel <= state.level) {
+        state.unlockedLevel = state.level + 1;
+        saveUnlockedProgress();
+      }
       setGameState(GAME_STATES.WIN);
     }
   }
@@ -1471,12 +1512,19 @@ function handleKeyDown(e) {
   }
 
   if (!e.repeat) {
-    if (
-      state.gameState === GAME_STATES.MENU &&
-      (e.code === "Enter" || e.code === "Space")
-    ) {
-      e.preventDefault();
-      setGameState(GAME_STATES.PLAYING);
+    if (state.gameState === GAME_STATES.MENU) {
+      if (e.code === "Enter" || e.code === "Space") {
+        e.preventDefault();
+        if (state.ui.showHowTo) {
+          state.ui.showHowTo = false;
+        } else {
+          startLevel(state.levelIndex);
+        }
+      } else if (e.code === "Escape" && state.ui.showHowTo) {
+        state.ui.showHowTo = false;
+      } else if (e.code === "KeyH") {
+        state.ui.showHowTo = !state.ui.showHowTo;
+      }
     } else if (e.code === "Escape" || e.code === "KeyP") {
       if (state.gameState === GAME_STATES.PLAYING) {
         setGameState(GAME_STATES.PAUSED);
@@ -1488,8 +1536,7 @@ function handleKeyDown(e) {
       state.gameState === GAME_STATES.WIN &&
       state.levelIndex < LEVELS.length - 1
     ) {
-      loadLevel(state.levelIndex + 1);
-      setGameState(GAME_STATES.PLAYING);
+      startLevel(state.levelIndex + 1);
     } else if (
       e.code === "KeyR" &&
       (state.gameState === GAME_STATES.WIN ||
@@ -1499,6 +1546,9 @@ function handleKeyDown(e) {
       resetLevel();
       setGameState(GAME_STATES.PLAYING);
     } else if (state.gameState === GAME_STATES.PLAYING) {
+      if (state.ui.introTimer > 0) {
+        state.ui.introTimer = 0;
+      }
       if (e.code === "ArrowLeft" || e.code === "KeyA" || e.code === "ArrowRight" || e.code === "KeyD") {
         e.preventDefault();
         const dir = e.code === "ArrowRight" || e.code === "KeyD" ? 1 : -1;
@@ -1537,6 +1587,22 @@ function bindInput() {
     const pos = toCanvasCoords(e.clientX, e.clientY);
     input.mouse.x = pos.x;
     input.mouse.y = pos.y;
+
+    let hitId = null;
+    for (const btn of state.ui.buttons) {
+      if (
+        !btn.disabled &&
+        pos.x >= btn.x &&
+        pos.x <= btn.x + btn.w &&
+        pos.y >= btn.y &&
+        pos.y <= btn.y + btn.h
+      ) {
+        hitId = btn.id;
+        break;
+      }
+    }
+    state.ui.hoveredId = hitId;
+    canvas.style.cursor = hitId ? "pointer" : "crosshair";
   });
 
   canvas.addEventListener("contextmenu", (e) => {
@@ -1547,6 +1613,26 @@ function bindInput() {
     const pos = toCanvasCoords(e.clientX, e.clientY);
     input.mouse.x = pos.x;
     input.mouse.y = pos.y;
+
+    // Handle UI overlay button clicks first
+    if (e.button === 0 && state.ui.buttons.length > 0) {
+      for (const btn of state.ui.buttons) {
+        if (
+          !btn.disabled &&
+          pos.x >= btn.x &&
+          pos.x <= btn.x + btn.w &&
+          pos.y >= btn.y &&
+          pos.y <= btn.y + btn.h
+        ) {
+          btn.onClick();
+          return;
+        }
+      }
+    }
+
+    if (e.button === 0 && state.gameState === GAME_STATES.PLAYING && state.ui.introTimer > 0) {
+      state.ui.introTimer = 0;
+    }
 
     if (e.button === 0) {
       input.mouse.down = true;
@@ -1596,11 +1682,15 @@ function update(dt) {
 
   state.time += dt;
   if (state.gameState === GAME_STATES.PLAYING) {
-    state.elapsed += dt;
-    state.timeRemaining = Math.max(0, state.timeRemaining - dt);
-    if (state.timeRemaining <= 0) {
-      setGameState(GAME_STATES.LOSE);
-      return;
+    if (state.ui.introTimer > 0) {
+      state.ui.introTimer = Math.max(0, state.ui.introTimer - dt);
+    } else {
+      state.elapsed += dt;
+      state.timeRemaining = Math.max(0, state.timeRemaining - dt);
+      if (state.timeRemaining <= 0) {
+        setGameState(GAME_STATES.LOSE);
+        return;
+      }
     }
   }
   updateEnvironment(dt);
@@ -1677,7 +1767,103 @@ function renderBackground() {
   renderMarineSnow();
 }
 
+function drawUiButton(id, label, x, y, w, h, opts, onClick) {
+  const disabled = Boolean(opts && opts.disabled);
+  const active = Boolean(opts && opts.active);
+  const primary = Boolean(opts && opts.primary);
+  const hovered = !disabled && state.ui.hoveredId === id;
+
+  state.ui.buttons.push({ id, x, y, w, h, disabled, onClick });
+
+  ctx.save();
+  const grad = ctx.createLinearGradient(0, y, 0, y + h);
+  if (disabled) {
+    grad.addColorStop(0, "rgba(18, 28, 40, 0.72)");
+    grad.addColorStop(1, "rgba(10, 16, 26, 0.82)");
+  } else if (primary) {
+    grad.addColorStop(0, hovered ? "rgba(76, 230, 255, 0.42)" : "rgba(42, 188, 224, 0.34)");
+    grad.addColorStop(1, hovered ? "rgba(22, 128, 175, 0.6)" : "rgba(14, 88, 128, 0.56)");
+  } else if (active) {
+    grad.addColorStop(0, "rgba(88, 255, 198, 0.28)");
+    grad.addColorStop(1, "rgba(24, 118, 92, 0.42)");
+  } else {
+    grad.addColorStop(0, hovered ? "rgba(42, 92, 134, 0.72)" : "rgba(18, 44, 72, 0.72)");
+    grad.addColorStop(1, hovered ? "rgba(22, 58, 92, 0.86)" : "rgba(10, 24, 42, 0.86)");
+  }
+
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = disabled
+    ? "rgba(96, 124, 152, 0.3)"
+    : primary
+      ? (hovered ? "#b8fcff" : "#4ce6ff")
+      : active
+        ? "#6effcc"
+        : (hovered ? "#9ad6f7" : "rgba(92, 168, 224, 0.45)");
+  ctx.lineWidth = hovered || primary ? 1.8 : 1.3;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = disabled ? "#647e96" : primary ? "#eaffff" : active ? "#a8ffe0" : "#d9eeff";
+  ctx.font = primary ? "700 14px 'Segoe UI', system-ui, sans-serif" : "600 12px 'Consolas', 'Courier New', monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 0.5);
+  ctx.restore();
+}
+
+function renderLevelIntroCard() {
+  if (state.gameState !== GAME_STATES.PLAYING || state.ui.introTimer <= 0) return;
+
+  const lvl = getActiveLevel();
+  const alpha = Math.min(1, state.ui.introTimer / 0.45);
+  const cx = CONFIG.WIDTH * 0.5;
+  const cy = CONFIG.HEIGHT * 0.42;
+  const w = 440;
+  const h = 156;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  const grad = ctx.createLinearGradient(0, cy - h * 0.5, 0, cy + h * 0.5);
+  grad.addColorStop(0, "rgba(6, 22, 42, 0.92)");
+  grad.addColorStop(1, "rgba(2, 10, 22, 0.96)");
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = "rgba(76, 230, 255, 0.72)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(cx - w * 0.5, cy - h * 0.5, w, h, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#4ce6ff";
+  ctx.font = "700 11px 'Consolas', 'Courier New', monospace";
+  ctx.fillText(`SECTOR ${lvl.id}  ·  ${lvl.vents.length} VENTS  ·  ${lvl.bpm} BPM  ·  ${lvl.timeLimit}s`, cx, cy - 48);
+
+  ctx.fillStyle = "#e8f6ff";
+  ctx.font = "800 26px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillText(lvl.name, cx, cy - 18);
+
+  ctx.fillStyle = "#7affc6";
+  ctx.font = "600 13px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillText(`OBJECTIVE: ${lvl.objective}`, cx, cy + 14);
+
+  ctx.fillStyle = "#b8dcf7";
+  ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillText(lvl.hint || "Match the rhythm bar to unlock every vent", cx, cy + 40);
+
+  ctx.fillStyle = "rgba(140, 185, 220, 0.75)";
+  ctx.font = "600 10px 'Consolas', 'Courier New', monospace";
+  ctx.fillText("PRESS ANY KEY OR CLICK TO BEGIN", cx, cy + 62);
+
+  ctx.restore();
+}
+
 function renderStateView() {
+  state.ui.buttons = [];
   const cx = CONFIG.WIDTH / 2;
   const cy = CONFIG.HEIGHT / 2;
   const pulse = 0.55 + 0.45 * Math.sin(state.time * 2.5);
@@ -1687,70 +1873,177 @@ function renderStateView() {
   ctx.textBaseline = "middle";
 
   if (state.gameState === GAME_STATES.MENU) {
+    ctx.fillStyle = "rgba(2, 10, 22, 0.42)";
+    ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+    // Subtle animated sonar ring behind title
     ctx.beginPath();
-    ctx.arc(cx, cy - 28, 56 + pulse * 8, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(76, 230, 255, ${(0.18 + pulse * 0.2).toFixed(3)})`;
+    ctx.arc(cx, cy - 118, 52 + pulse * 8, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(76, 230, 255, ${(0.18 + pulse * 0.22).toFixed(3)})`;
     ctx.lineWidth = 2;
     ctx.stroke();
 
     ctx.fillStyle = CONFIG.COLORS.textPrimary;
-    ctx.font = "600 32px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("G1331: NAUTILUS SOLENOID", cx, cy - 28);
+    ctx.font = "800 36px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("G1331: NAUTILUS SOLENOID", cx, cy - 118);
 
-    ctx.fillStyle = CONFIG.COLORS.accent;
-    ctx.font = "500 15px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("PRESS ENTER OR SPACE TO DIVE", cx, cy + 20);
+    ctx.fillStyle = "#8ce9ff";
+    ctx.font = "600 13px 'Consolas', 'Courier New', monospace";
+    ctx.fillText("ABYSSAL CHAMBER-BALLAST PULSE STRATEGY", cx, cy - 82);
 
-    ctx.fillStyle = CONFIG.COLORS.textMuted;
-    ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("F3: TOGGLE FPS  ·  P / ESC: PAUSE  ·  R: RESTART", cx, cy + 52);
-  } else if (state.gameState === GAME_STATES.PLAYING) {
-    ctx.fillStyle = CONFIG.COLORS.textMuted;
-    ctx.font = "13px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText(`STATE: ${state.gameState}  ·  LEVEL ${state.level}`, cx, cy);
+    if (state.ui.showHowTo) {
+      const pw = 520;
+      const ph = 248;
+      const px = cx - pw * 0.5;
+      const py = cy - 42;
+
+      ctx.fillStyle = "rgba(4, 16, 32, 0.94)";
+      ctx.strokeStyle = "rgba(76, 230, 255, 0.55)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(px, py, pw, ph, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#4ce6ff";
+      ctx.font = "700 16px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillText("HOW TO PLAY", cx, py + 28);
+
+      const lines = [
+        "← / → (or A / D / Click vent) : Move rig between vents",
+        "Double-tap ←/→ or Shift+Click : High-speed dash (drains Batt B)",
+        "Space / Left-click : Fire Chamber 1 (matches beat '1')",
+        "Shift / Right-click : Fire Chamber 2 (matches beat '0')",
+        "Consecutive PERFECT hits refill Battery A (+6A)",
+        "Level 2 depth gradients crush hull — wait or dash through!",
+        "P / Esc : Pause   ·   R : Restart   ·   F3 : FPS Overlay",
+      ];
+
+      ctx.textAlign = "left";
+      ctx.font = "12px 'Consolas', 'Courier New', monospace";
+      ctx.fillStyle = "#d4ecff";
+      lines.forEach((line, i) => {
+        ctx.fillText(line, px + 34, py + 62 + i * 21);
+      });
+
+      drawUiButton("btn_close_howto", "BACK TO MENU", cx - 90, py + ph - 44, 180, 32, { primary: true }, () => {
+        state.ui.showHowTo = false;
+      });
+    } else {
+      // Level select row (Level 2 unlocks after clearing Level 1)
+      ctx.fillStyle = "rgba(170, 214, 245, 0.78)";
+      ctx.font = "600 11px 'Consolas', 'Courier New', monospace";
+      ctx.fillText("SELECT SECTOR", cx, cy - 34);
+
+      const lvlBtnW = 190;
+      const lvlBtnH = 44;
+      const gap = 18;
+      const startX = cx - lvlBtnW - gap * 0.5;
+      LEVELS.forEach((lvl, idx) => {
+        const locked = lvl.id > state.unlockedLevel;
+        const selected = state.levelIndex === idx;
+        const label = locked ? `LVL ${lvl.id} · LOCKED` : `LVL ${lvl.id} · ${lvl.name.split(" ")[0]}`;
+        drawUiButton(
+          `btn_lvl_${lvl.id}`,
+          label,
+          startX + idx * (lvlBtnW + gap),
+          cy - 18,
+          lvlBtnW,
+          lvlBtnH,
+          { disabled: locked, active: selected },
+          () => {
+            state.levelIndex = idx;
+            loadLevel(idx);
+          }
+        );
+      });
+
+      // Primary Start & How-to-Play buttons
+      drawUiButton("btn_start", "START MISSION", cx - 120, cy + 52, 240, 44, { primary: true }, () => {
+        startLevel(state.levelIndex);
+      });
+
+      drawUiButton("btn_howto", "HOW TO PLAY", cx - 95, cy + 108, 190, 34, {}, () => {
+        state.ui.showHowTo = true;
+      });
+
+      ctx.fillStyle = CONFIG.COLORS.textMuted;
+      ctx.font = "11px 'Consolas', 'Courier New', monospace";
+      ctx.fillText("ENTER: START  ·  H: HOW TO PLAY  ·  F3: FPS", cx, cy + 166);
+    }
   } else if (state.gameState === GAME_STATES.PAUSED) {
-    ctx.fillStyle = "rgba(2, 8, 18, 0.65)";
+    ctx.fillStyle = "rgba(2, 8, 18, 0.72)";
     ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
     ctx.fillStyle = CONFIG.COLORS.warn;
-    ctx.font = "700 34px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("PAUSED", cx, cy - 16);
+    ctx.font = "800 34px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText("PAUSED", cx, cy - 66);
 
-    ctx.fillStyle = CONFIG.COLORS.textPrimary;
-    ctx.font = "14px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("PRESS P / ESC TO RESUME  ·  R TO RESTART", cx, cy + 24);
+    drawUiButton("btn_resume", "RESUME (P)", cx - 110, cy - 18, 220, 40, { primary: true }, () => {
+      setGameState(GAME_STATES.PLAYING);
+    });
+    drawUiButton("btn_restart", "RESTART (R)", cx - 110, cy + 34, 220, 36, {}, () => {
+      resetLevel();
+      setGameState(GAME_STATES.PLAYING);
+    });
+    drawUiButton("btn_menu", "TITLE MENU", cx - 110, cy + 80, 220, 36, {}, () => {
+      state.ui.showHowTo = false;
+      setGameState(GAME_STATES.MENU);
+    });
   } else if (state.gameState === GAME_STATES.WIN) {
-    ctx.fillStyle = "rgba(2, 16, 18, 0.72)";
+    ctx.fillStyle = "rgba(2, 16, 18, 0.78)";
     ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
+    const hasNext = state.levelIndex < LEVELS.length - 1;
     ctx.fillStyle = CONFIG.COLORS.success;
-    ctx.font = "700 34px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = "800 34px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(hasNext ? `LEVEL ${state.level} CLEARED` : "LOCK SEQUENCE COMPLETE", cx, cy - 72);
+
+    ctx.fillStyle = "#c8f8e4";
+    ctx.font = "600 13px 'Consolas', 'Courier New', monospace";
     ctx.fillText(
-      state.levelIndex < LEVELS.length - 1 ? `LEVEL ${state.level} CLEARED` : "LOCK SEQUENCE COMPLETE",
+      `TIME ${formatTimer(state.elapsed)}  ·  MAX COMBO ×${state.maxCombo}  ·  PERF ${state.rhythm.stats.perfect}`,
       cx,
-      cy - 18
+      cy - 34
     );
 
-    ctx.fillStyle = CONFIG.COLORS.textPrimary;
-    ctx.font = "14px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText(
-      state.levelIndex < LEVELS.length - 1
-        ? "PRESS ENTER FOR LEVEL 2  ·  R TO REPLAY"
-        : "PRESS R TO RESTART",
-      cx,
-      cy + 24
-    );
+    if (hasNext) {
+      drawUiButton("btn_next", "NEXT: LEVEL 2", cx - 120, cy + 2, 240, 42, { primary: true }, () => {
+        startLevel(state.levelIndex + 1);
+      });
+    }
+    drawUiButton("btn_win_restart", "REPLAY (R)", cx - 110, cy + (hasNext ? 56 : 8), 220, 36, {}, () => {
+      resetLevel();
+      setGameState(GAME_STATES.PLAYING);
+    });
+    drawUiButton("btn_win_menu", "TITLE MENU", cx - 110, cy + (hasNext ? 102 : 54), 220, 36, {}, () => {
+      state.ui.showHowTo = false;
+      setGameState(GAME_STATES.MENU);
+    });
   } else if (state.gameState === GAME_STATES.LOSE) {
-    ctx.fillStyle = "rgba(20, 4, 10, 0.72)";
+    ctx.fillStyle = "rgba(20, 4, 10, 0.78)";
     ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
     ctx.fillStyle = CONFIG.COLORS.danger;
-    ctx.font = "700 34px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("HULL BREACH", cx, cy - 16);
+    ctx.font = "800 34px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillText(state.timeRemaining <= 0 ? "TIME EXPIRED" : "HULL BREACH", cx, cy - 66);
 
-    ctx.fillStyle = CONFIG.COLORS.textPrimary;
-    ctx.font = "14px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("PRESS R TO RESTART", cx, cy + 24);
+    ctx.fillStyle = "#ffd0d8";
+    ctx.font = "600 13px 'Consolas', 'Courier New', monospace";
+    ctx.fillText(
+      `LOCKS ${state.vents.filter((v) => v.unlocked).length}/${state.vents.length}  ·  MAX COMBO ×${state.maxCombo}`,
+      cx,
+      cy - 30
+    );
+
+    drawUiButton("btn_lose_retry", "RETRY (R)", cx - 110, cy + 6, 220, 42, { primary: true }, () => {
+      resetLevel();
+      setGameState(GAME_STATES.PLAYING);
+    });
+    drawUiButton("btn_lose_menu", "TITLE MENU", cx - 110, cy + 60, 220, 36, {}, () => {
+      state.ui.showHowTo = false;
+      setGameState(GAME_STATES.MENU);
+    });
   }
 
   ctx.restore();
@@ -3445,6 +3738,7 @@ function render() {
   renderLockOpenBanner();
   renderBatteryHud();
   renderGameHud();
+  renderLevelIntroCard();
   renderStateView();
   renderDebugOverlay();
 }
@@ -3471,6 +3765,7 @@ function loop(timestamp) {
 }
 
 function init() {
+  loadUnlockedProgress();
   initEnvironment();
   loadLevel(0);
   bindInput();
