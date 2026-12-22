@@ -137,6 +137,41 @@ const LEVELS = [
       { x: 720, y: 556, radius: 44, lockIndex: 2, width: 68, height: 72, pattern: [0, 1, 1] },
     ],
   },
+  {
+    id: 2,
+    name: "CRUSHING GRADIENT",
+    objective: "Unlock all vents",
+    timeLimit: 150,
+    hasDepthGradients: true,
+    bpm: 114,
+    perfectWindow: 0.08,
+    goodWindow: 0.21,
+    hint: "Double-tap ←/→ or Shift+Click to dash through pressure zones",
+    battery: {
+      max: 80,
+      startA: 80,
+      startB: 80,
+      drainPulse: 15,
+      drainDash: 20,
+      dashCostPerPx: 0.075,
+      rechargeAIdle: 6,
+      rechargeADocked: 16,
+      rechargeBIdle: 5,
+      rechargeBDocked: 15,
+    },
+    vents: [
+      { x: 135, y: 558, radius: 40, lockIndex: 0, width: 58, height: 64, pattern: [1, 0, 1, 1, 0] },
+      { x: 308, y: 550, radius: 40, lockIndex: 1, width: 62, height: 72, pattern: [0, 1, 1, 0, 1, 0] },
+      { x: 480, y: 546, radius: 40, lockIndex: 2, width: 64, height: 76, pattern: [1, 1, 0, 1, 0, 1] },
+      { x: 652, y: 552, radius: 40, lockIndex: 3, width: 62, height: 70, pattern: [0, 1, 0, 1, 1] },
+      { x: 825, y: 558, radius: 40, lockIndex: 4, width: 58, height: 64, pattern: [1, 0, 0, 1, 1, 0] },
+    ],
+    depthGradients: [
+      { orientation: "vertical", thickness: 108, speed: 78, direction: 1, startPos: -140, damagePerSec: 22, phase: 0 },
+      { orientation: "diagonal", thickness: 100, speed: 62, direction: -1, angle: 0.34, startPos: 1120, damagePerSec: 26, phase: 1.9 },
+      { orientation: "vertical", thickness: 92, speed: 94, direction: 1, startPos: -620, damagePerSec: 24, phase: 3.4 },
+    ],
+  },
 ];
 
 /* =========================================================
@@ -158,6 +193,7 @@ const state = {
   levelIndex: 0,
   combo: 0,
   maxCombo: 0,
+  perfectStreak: 0,
   lastTimestamp: 0,
   running: false,
   camera: {
@@ -889,6 +925,7 @@ function loadLevel(index) {
   state.shake = 0;
   state.combo = 0;
   state.maxCombo = 0;
+  state.perfectStreak = 0;
 
   initVents(lvl.vents);
   initDepthGradients(lvl);
@@ -1266,6 +1303,7 @@ function judgePulse(chamberIndex) {
   if (nearestBeat === lock.lastScoredBeat && absDiff <= windows.good) {
     state.rhythm.stats.miss += 1;
     state.combo = 0;
+    state.perfectStreak = 0;
     state.rhythm.hitFlash = 1;
     state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
     resetVentLockProgress(vent, true);
@@ -1283,6 +1321,7 @@ function judgePulse(chamberIndex) {
   if (timingGrade === "MISS") {
     state.rhythm.stats.miss += 1;
     state.combo = 0;
+    state.perfectStreak = 0;
     state.rhythm.hitFlash = 1;
     state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
     resetVentLockProgress(vent, true);
@@ -1304,6 +1343,7 @@ function judgePulse(chamberIndex) {
   if (chamberIndex !== expectedChamber) {
     state.rhythm.stats.miss += 1;
     state.combo = 0;
+    state.perfectStreak = 0;
     state.rhythm.hitFlash = 1;
     state.rhythm.hitFlashColor = CONFIG.COLORS.danger;
     resetVentLockProgress(vent, true);
@@ -1316,6 +1356,20 @@ function judgePulse(chamberIndex) {
   state.combo += 1;
   if (state.combo > state.maxCombo) {
     state.maxCombo = state.combo;
+  }
+
+  // Consecutive PERFECT combo bonus refills a little Battery A
+  let bonusText = "";
+  if (timingGrade === "PERFECT") {
+    state.perfectStreak += 1;
+    if (state.perfectStreak >= 2) {
+      const bcfg = getBatteryConfig();
+      const bonus = 6;
+      rig.batteries.a = Math.min(bcfg.max, rig.batteries.a + bonus);
+      bonusText = ` +${bonus}A`;
+    }
+  } else {
+    state.perfectStreak = 0;
   }
   const color = timingGrade === "PERFECT" ? "#6effcc" : "#5ef8ff";
   state.rhythm.hitFlash = 1;
@@ -1344,12 +1398,15 @@ function judgePulse(chamberIndex) {
     color,
     popupX,
     popupY,
-    `PIN ${lock.activePin}/${pattern.length}`
+    `PIN ${lock.activePin}/${pattern.length}${bonusText}`
   );
 
   if (lock.activePin >= pattern.length) {
     setVentLockUnlocked(vent, true);
     spawnJudgementPopup("UNLOCKED", "#7affd8", popupX, popupY - 26, `VENT 0${vent.lockIndex + 1}`);
+    if (state.vents.every((v) => v.unlocked)) {
+      setGameState(GAME_STATES.WIN);
+    }
   }
 }
 
@@ -1426,6 +1483,13 @@ function handleKeyDown(e) {
       } else if (state.gameState === GAME_STATES.PAUSED) {
         setGameState(GAME_STATES.PLAYING);
       }
+    } else if (
+      (e.code === "Enter" || e.code === "KeyN") &&
+      state.gameState === GAME_STATES.WIN &&
+      state.levelIndex < LEVELS.length - 1
+    ) {
+      loadLevel(state.levelIndex + 1);
+      setGameState(GAME_STATES.PLAYING);
     } else if (
       e.code === "KeyR" &&
       (state.gameState === GAME_STATES.WIN ||
@@ -1661,11 +1725,21 @@ function renderStateView() {
 
     ctx.fillStyle = CONFIG.COLORS.success;
     ctx.font = "700 34px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("LOCK SEQUENCE COMPLETE", cx, cy - 16);
+    ctx.fillText(
+      state.levelIndex < LEVELS.length - 1 ? `LEVEL ${state.level} CLEARED` : "LOCK SEQUENCE COMPLETE",
+      cx,
+      cy - 18
+    );
 
     ctx.fillStyle = CONFIG.COLORS.textPrimary;
     ctx.font = "14px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillText("PRESS R TO RESTART", cx, cy + 24);
+    ctx.fillText(
+      state.levelIndex < LEVELS.length - 1
+        ? "PRESS ENTER FOR LEVEL 2  ·  R TO REPLAY"
+        : "PRESS R TO RESTART",
+      cx,
+      cy + 24
+    );
   } else if (state.gameState === GAME_STATES.LOSE) {
     ctx.fillStyle = "rgba(20, 4, 10, 0.72)";
     ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
@@ -1935,11 +2009,12 @@ function renderBatteryHud() {
   const lowFlicker =
     Math.sin(state.time * 28) * Math.sin(state.time * 13) > -0.15 ? 1 : 0.28;
 
+  const bcfg = getBatteryConfig();
   for (const s of stacks) {
-    const actualRatio = Math.max(0, Math.min(1, s.actual / CONFIG.BATTERY.MAX));
-    const displayRatio = Math.max(0, Math.min(1, s.display / CONFIG.BATTERY.MAX));
+    const actualRatio = Math.max(0, Math.min(1, s.actual / bcfg.max));
+    const displayRatio = Math.max(0, Math.min(1, s.display / bcfg.max));
     const isCritical = actualRatio < 0.2;
-    const isCharging = s.actual < CONFIG.BATTERY.MAX && state.gameState === GAME_STATES.PLAYING;
+    const isCharging = s.actual < bcfg.max && state.gameState === GAME_STATES.PLAYING;
     const fillColor = getBatteryColor(displayRatio);
     const flickerAlpha = isCritical ? lowFlicker : 1;
 
@@ -2016,7 +2091,7 @@ function renderBatteryHud() {
   }
 
   // Dash-ready / cooldown indicator pill
-  const dashReady = rig.dashCooldown <= 0 && rig.batteries.b >= CONFIG.BATTERY.DRAIN_DASH;
+  const dashReady = rig.dashCooldown <= 0 && rig.batteries.b >= bcfg.drainDash;
   const cdRatio = Math.max(0, Math.min(1, rig.dashCooldown / CONFIG.RIG.DASH_COOLDOWN));
   const indX = panelX + 10;
   const indW = panelW - 20;
