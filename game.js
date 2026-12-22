@@ -204,6 +204,9 @@ const state = {
     showHowTo: false,
     introTimer: 0,
     introDuration: 2.8,
+    stateFade: 0,
+    bioParticles: [],
+    bubbleTrailTimer: 0,
   },
   audio: {
     ctx: null,
@@ -438,6 +441,7 @@ function setGameState(nextState) {
   if (state.gameState === nextState) return;
   state.gameState = nextState;
   state.stateTime = 0;
+  state.ui.stateFade = 0.65; // smooth transition fade between states
 
   if (nextState === GAME_STATES.WIN) {
     sfxWinJingle();
@@ -1076,6 +1080,62 @@ function updateDepthGradients(dt) {
   }
 }
 
+function spawnBioBurst(x, y, count) {
+  const maxBio = 90;
+  for (let i = 0; i < count; i++) {
+    if (state.ui.bioParticles.length >= maxBio) break;
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 38 + Math.random() * 125;
+    state.ui.bioParticles.push({
+      x,
+      y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 18,
+      radius: 2 + Math.random() * 3.8,
+      life: 0,
+      maxLife: 0.45 + Math.random() * 0.42,
+      hue: Math.random() < 0.5 ? "#5ef8ff" : "#6effb8",
+    });
+  }
+}
+
+function updatePolishEffects(dt) {
+  if (state.ui.stateFade > 0) {
+    state.ui.stateFade = Math.max(0, state.ui.stateFade - dt * 2.2);
+  }
+
+  for (let i = state.ui.bioParticles.length - 1; i >= 0; i--) {
+    const p = state.ui.bioParticles[i];
+    p.life += dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= 0.94;
+    p.vy *= 0.94;
+    p.vy -= 28 * dt; // bioluminescent buoyancy
+    if (p.life >= p.maxLife) {
+      state.ui.bioParticles.splice(i, 1);
+    }
+  }
+
+  // Subtle bubble trail while travelling/dashing between vents
+  if (state.gameState === GAME_STATES.PLAYING && rig.travelling && rig.ballastParticles.length < 48) {
+    state.ui.bubbleTrailTimer -= dt;
+    if (state.ui.bubbleTrailTimer <= 0) {
+      state.ui.bubbleTrailTimer = rig.dashing ? 0.025 : 0.06;
+      const dir = rig.vx >= 0 ? -1 : 1;
+      rig.ballastParticles.push({
+        x: rig.x + dir * 30 + (Math.random() - 0.5) * 8,
+        y: rig.y + 12 + (Math.random() - 0.5) * 14,
+        vx: dir * (18 + Math.random() * 28),
+        vy: -10 + (Math.random() - 0.5) * 16,
+        radius: rig.dashing ? 2.6 + Math.random() * 3.2 : 1.6 + Math.random() * 2.4,
+        life: 0,
+        maxLife: 0.4 + Math.random() * 0.35,
+      });
+    }
+  }
+}
+
 function loadLevel(index) {
   const safeIdx = Math.max(0, Math.min(LEVELS.length - 1, index));
   const lvl = LEVELS[safeIdx];
@@ -1084,6 +1144,8 @@ function loadLevel(index) {
   state.elapsed = 0;
   state.timeRemaining = lvl.timeLimit;
   state.lockSparks = [];
+  state.ui.bioParticles = [];
+  state.ui.bubbleTrailTimer = 0;
   state.lockBanner.timer = 0;
   state.shake = 0;
   state.crushIntensity = 0;
@@ -1598,6 +1660,8 @@ function judgePulse(chamberIndex) {
   let bonusText = "";
   if (timingGrade === "PERFECT") {
     state.perfectStreak += 1;
+    const chPos = getChamberWorldPos(chamberIndex);
+    spawnBioBurst(chPos.x, chPos.y, 16);
     if (state.perfectStreak >= 2) {
       const bcfg = getBatteryConfig();
       const bonus = 6;
@@ -1916,6 +1980,7 @@ function update(dt) {
   updateDepthGradients(dt);
   updateRig(dt);
   updateRhythm(dt);
+  updatePolishEffects(dt);
 }
 
 /* =========================================================
@@ -2035,9 +2100,14 @@ function renderLevelIntroCard() {
   if (state.gameState !== GAME_STATES.PLAYING || state.ui.introTimer <= 0) return;
 
   const lvl = getActiveLevel();
-  const alpha = Math.min(1, state.ui.introTimer / 0.45);
+  const elapsedIntro = state.ui.introDuration - state.ui.introTimer;
+  const enterT = Math.min(1, elapsedIntro / 0.25);
+  const exitT = Math.min(1, state.ui.introTimer / 0.4);
+  const easeOut = 1 - Math.pow(1 - enterT, 3);
+  const alpha = Math.min(easeOut, exitT);
+  const slideY = (1 - easeOut) * -22 + (1 - exitT) * 14;
   const cx = CONFIG.WIDTH * 0.5;
-  const cy = CONFIG.HEIGHT * 0.42;
+  const cy = CONFIG.HEIGHT * 0.42 + slideY;
   const w = 440;
   const h = 156;
 
@@ -3062,17 +3132,31 @@ function renderRigChamber(ch, cx, cy) {
 
   ctx.save();
 
-  // Energized outer halo
-  if (g > 0.02) {
+  // Energized outer halo (plus subtle idle coil breath pulse)
+  const breath = state.gameState === GAME_STATES.PLAYING && rig.docked
+    ? 0.08 + 0.07 * Math.sin(state.time * 4.2 + (ch.side === "left" ? 0 : Math.PI))
+    : 0;
+  const glowAmt = Math.max(g, breath);
+  if (glowAmt > 0.02) {
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    const halo = ctx.createRadialGradient(cx, cy, 4, cx, cy, 42);
-    halo.addColorStop(0, `rgba(92, 245, 255, ${(0.58 * g).toFixed(3)})`);
-    halo.addColorStop(0.5, `rgba(42, 188, 255, ${(0.28 * g).toFixed(3)})`);
+    const halo = ctx.createRadialGradient(cx, cy, 4, cx, cy, 42 + glowAmt * 6);
+    halo.addColorStop(
+      0,
+      ch.side === "left"
+        ? `rgba(92, 245, 255, ${(0.58 * glowAmt).toFixed(3)})`
+        : `rgba(255, 196, 98, ${(0.54 * glowAmt).toFixed(3)})`
+    );
+    halo.addColorStop(
+      0.5,
+      ch.side === "left"
+        ? `rgba(42, 188, 255, ${(0.28 * glowAmt).toFixed(3)})`
+        : `rgba(255, 148, 62, ${(0.24 * glowAmt).toFixed(3)})`
+    );
     halo.addColorStop(1, "rgba(20, 100, 180, 0)");
     ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(cx, cy, 42, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 42 + glowAmt * 6, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -4014,6 +4098,37 @@ function renderCrushVignette() {
   ctx.restore();
 }
 
+function renderBioParticles() {
+  if (state.ui.bioParticles.length === 0) return;
+
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (const p of state.ui.bioParticles) {
+    const t = p.life / p.maxLife;
+    const alpha = Math.max(0, 1 - t * t);
+    const r = p.radius * (1 - t * 0.45);
+    ctx.fillStyle = p.hue;
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = alpha * 0.25;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r * 2.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function renderStateFade() {
+  if (state.ui.stateFade <= 0.01) return;
+  ctx.save();
+  ctx.fillStyle = `rgba(2, 10, 22, ${state.ui.stateFade.toFixed(3)})`;
+  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  ctx.restore();
+}
+
 function render() {
   ctx.save();
   if (state.shake > 0.1) {
@@ -4025,6 +4140,7 @@ function render() {
   renderVents();
   renderLockSparks();
   renderRig();
+  renderBioParticles();
   renderDepthGradients();
   renderCrushVignette();
   renderJudgementPopups();
@@ -4035,6 +4151,7 @@ function render() {
   renderGameHud();
   renderLevelIntroCard();
   renderStateView();
+  renderStateFade();
   renderDebugOverlay();
 }
 
