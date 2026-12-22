@@ -1818,10 +1818,219 @@ function renderRig() {
   ctx.restore();
 }
 
+function renderRhythmBar() {
+  if (state.gameState !== GAME_STATES.PLAYING && state.gameState !== GAME_STATES.PAUSED) {
+    return;
+  }
+
+  const vent = state.vents[state.rhythm.activeVentIndex];
+  if (!vent || !vent.lock) return;
+
+  const pattern = vent.lock.pattern;
+  const barW = CONFIG.RHYTHM.BAR_WIDTH;
+  const barH = CONFIG.RHYTHM.BAR_HEIGHT;
+  const x = (CONFIG.WIDTH - barW) * 0.5;
+  const y = CONFIG.HEIGHT - barH - CONFIG.RHYTHM.BAR_BOTTOM_MARGIN;
+  const cy = y + barH * 0.5;
+  const hitX = x + barW * CONFIG.RHYTHM.HIT_LINE_RATIO;
+  const pixelsPerBeat = (barW * (1 - CONFIG.RHYTHM.HIT_LINE_RATIO)) / CONFIG.RHYTHM.VISIBLE_BEATS_AHEAD;
+  const hitWindowPx = CONFIG.RHYTHM.HIT_WINDOW_BEATS * pixelsPerBeat;
+  const beat = state.rhythm.beat;
+  const tick = state.rhythm.tickFlash;
+
+  ctx.save();
+
+  // Outer panel background
+  const bgGrad = ctx.createLinearGradient(0, y, 0, y + barH);
+  bgGrad.addColorStop(0, "rgba(6, 20, 38, 0.88)");
+  bgGrad.addColorStop(1, "rgba(2, 9, 18, 0.94)");
+  ctx.fillStyle = bgGrad;
+  ctx.strokeStyle = `rgba(76, 230, 255, ${(0.32 + tick * 0.25).toFixed(3)})`;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(x, y, barW, barH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  // Clip scrolling track inside panel
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x + 2, y + 2, barW - 4, barH - 4, 6);
+  ctx.clip();
+
+  // Horizontal center guide rail
+  ctx.strokeStyle = "rgba(92, 168, 224, 0.22)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x + 64, cy);
+  ctx.lineTo(x + barW - 10, cy);
+  ctx.stroke();
+
+  // Highlighted hit window zone
+  const winGrad = ctx.createLinearGradient(hitX - hitWindowPx, 0, hitX + hitWindowPx, 0);
+  winGrad.addColorStop(0, "rgba(76, 230, 255, 0.04)");
+  winGrad.addColorStop(0.5, `rgba(76, 230, 255, ${(0.22 + tick * 0.16).toFixed(3)})`);
+  winGrad.addColorStop(1, "rgba(76, 230, 255, 0.04)");
+  ctx.fillStyle = winGrad;
+  ctx.fillRect(hitX - hitWindowPx, y + 3, hitWindowPx * 2, barH - 6);
+
+  ctx.strokeStyle = "rgba(76, 230, 255, 0.35)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.moveTo(hitX - hitWindowPx, y + 4);
+  ctx.lineTo(hitX - hitWindowPx, y + barH - 4);
+  ctx.moveTo(hitX + hitWindowPx, y + 4);
+  ctx.lineTo(hitX + hitWindowPx, y + barH - 4);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Scrolling beat markers mapped to current lock's repeating pattern
+  const firstBeat = Math.floor(beat - CONFIG.RHYTHM.VISIBLE_BEATS_BEHIND);
+  const lastBeat = Math.ceil(beat + CONFIG.RHYTHM.VISIBLE_BEATS_AHEAD);
+
+  for (let b = firstBeat; b <= lastBeat; b++) {
+    if (b < 0) continue;
+    const rel = b - beat;
+    const mx = hitX + rel * pixelsPerBeat;
+    if (mx < x + 64 || mx > x + barW + 24) continue;
+
+    // Subtle vertical beat divider line
+    const patternIdx = b % pattern.length;
+    const isMeasureStart = patternIdx === 0;
+    ctx.strokeStyle = isMeasureStart
+      ? "rgba(130, 210, 255, 0.28)"
+      : "rgba(92, 160, 210, 0.12)";
+    ctx.lineWidth = isMeasureStart ? 1.5 : 1;
+    ctx.beginPath();
+    ctx.moveTo(mx, y + 6);
+    ctx.lineTo(mx, y + barH - 6);
+    ctx.stroke();
+
+    const beatVal = pattern[patternIdx];
+    const inWindow = Math.abs(rel) <= CONFIG.RHYTHM.HIT_WINDOW_BEATS;
+
+    if (beatVal === 1) {
+      // Required Chamber 1 pulse beat (cyan glowing circle/pill)
+      const r = inWindow ? 12 : 9.5;
+      if (inWindow) {
+        ctx.fillStyle = "rgba(94, 248, 255, 0.25)";
+        ctx.beginPath();
+        ctx.arc(mx, cy, r + 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = vent.unlocked ? "#6effcc" : inWindow ? "#b6fcff" : "#4ce6ff";
+      ctx.strokeStyle = "#d9fbff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(mx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#041626";
+      ctx.font = "700 10px 'Consolas', 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("1", mx, cy + 0.5);
+    } else {
+      // Secondary / retracted beat marker (amber diamond outline)
+      const s = inWindow ? 11 : 8.5;
+      ctx.fillStyle = inWindow ? "rgba(255, 184, 92, 0.35)" : "rgba(12, 26, 42, 0.9)";
+      ctx.strokeStyle = vent.unlocked ? "#6effcc" : "#ffb85c";
+      ctx.lineWidth = inWindow ? 2 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(mx, cy - s);
+      ctx.lineTo(mx + s, cy);
+      ctx.lineTo(mx, cy + s);
+      ctx.lineTo(mx - s, cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = vent.unlocked ? "#6effcc" : "#ffd399";
+      ctx.font = "700 9px 'Consolas', 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("0", mx, cy + 0.5);
+    }
+  }
+
+  // Primary vertical hit line
+  ctx.strokeStyle = tick > 0.2 ? "#e8fdff" : "#4ce6ff";
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(hitX, y + 3);
+  ctx.lineTo(hitX, y + barH - 3);
+  ctx.stroke();
+
+  // Hit line diamond caps
+  ctx.fillStyle = tick > 0.2 ? "#ffffff" : "#4ce6ff";
+  ctx.beginPath();
+  ctx.moveTo(hitX, y + 1);
+  ctx.lineTo(hitX + 5, y + 7);
+  ctx.lineTo(hitX - 5, y + 7);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore(); // end clip
+
+  // Left metronome tick module (visual only)
+  const metroX = x + 32;
+  const metroY = cy;
+  const swing = Math.sin(beat * Math.PI) * 0.48;
+
+  ctx.strokeStyle = "rgba(92, 168, 224, 0.28)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x + 64, y + 8);
+  ctx.lineTo(x + 64, y + barH - 8);
+  ctx.stroke();
+
+  // Metronome pulsing LED ring
+  ctx.fillStyle = `rgba(94, 248, 255, ${(0.12 + tick * 0.45).toFixed(3)})`;
+  ctx.beginPath();
+  ctx.arc(metroX, metroY - 4, 10 + tick * 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Metronome swinging arm
+  ctx.save();
+  ctx.translate(metroX, metroY + 12);
+  ctx.rotate(swing);
+  ctx.strokeStyle = tick > 0.35 ? "#ffffff" : "#4ce6ff";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, -24);
+  ctx.stroke();
+  ctx.fillStyle = tick > 0.35 ? "#ffb85c" : "#4ce6ff";
+  ctx.beginPath();
+  ctx.arc(0, -22, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // BPM readout
+  ctx.fillStyle = CONFIG.COLORS.textMuted;
+  ctx.font = "600 9px 'Consolas', 'Courier New', monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  ctx.fillText(`${CONFIG.RHYTHM.BPM} BPM`, metroX, y + barH - 4);
+
+  // Small vent lock label above right edge
+  ctx.fillStyle = vent.unlocked ? "#6effcc" : "rgba(186, 224, 255, 0.75)";
+  ctx.font = "600 10px 'Consolas', 'Courier New', monospace";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "bottom";
+  const statusLabel = vent.unlocked ? "UNLOCKED" : `PATTERN [${pattern.join(" ")}]`;
+  ctx.fillText(`VENT 0${vent.lockIndex + 1}  ·  ${statusLabel}`, x + barW - 8, y - 5);
+
+  ctx.restore();
+}
+
 function render() {
   renderBackground();
   renderVents();
   renderRig();
+  renderRhythmBar();
   renderStateView();
   renderDebugOverlay();
 }
