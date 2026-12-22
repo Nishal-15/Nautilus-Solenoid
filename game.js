@@ -1360,20 +1360,123 @@ function renderStateView() {
 function renderDebugOverlay() {
   if (!state.debug.showFps) return;
 
+  const boxW = 178;
+  const x = CONFIG.WIDTH - boxW - 12;
   ctx.save();
   ctx.fillStyle = "rgba(2, 10, 22, 0.82)";
   ctx.strokeStyle = "rgba(76, 230, 255, 0.45)";
   ctx.lineWidth = 1;
-  ctx.fillRect(12, 12, 178, 64);
-  ctx.strokeRect(12, 12, 178, 64);
+  ctx.fillRect(x, 12, boxW, 64);
+  ctx.strokeRect(x, 12, boxW, 64);
 
   ctx.fillStyle = CONFIG.COLORS.accent;
   ctx.font = "600 12px 'Consolas', 'Courier New', monospace";
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillText(`FPS   : ${state.debug.fps}`, 22, 20);
-  ctx.fillText(`DT    : ${state.debug.dtMs.toFixed(1)} ms`, 22, 37);
-  ctx.fillText(`STATE : ${state.gameState}`, 22, 54);
+  ctx.fillText(`FPS   : ${state.debug.fps}`, x + 10, 20);
+  ctx.fillText(`DT    : ${state.debug.dtMs.toFixed(1)} ms`, x + 10, 37);
+  ctx.fillText(`STATE : ${state.gameState}`, x + 10, 54);
+  ctx.restore();
+}
+
+function renderBatteryHud() {
+  if (state.gameState !== GAME_STATES.PLAYING && state.gameState !== GAME_STATES.PAUSED) {
+    return;
+  }
+
+  const panelX = 16;
+  const panelY = 16;
+  const panelW = 224;
+  const panelH = 74;
+
+  ctx.save();
+
+  const panelGrad = ctx.createLinearGradient(0, panelY, 0, panelY + panelH);
+  panelGrad.addColorStop(0, "rgba(6, 20, 38, 0.86)");
+  panelGrad.addColorStop(1, "rgba(2, 9, 18, 0.92)");
+  ctx.fillStyle = panelGrad;
+  ctx.strokeStyle = "rgba(76, 230, 255, 0.35)";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(panelX, panelY, panelW, panelH, 7);
+  ctx.fill();
+  ctx.stroke();
+
+  const gauges = [
+    {
+      label: "BATT A · PULSE",
+      value: rig.batteries.a,
+      minCost: CONFIG.BATTERY.DRAIN_PULSE,
+      color: "#4ce6ff",
+      lowColor: "#ff5c77",
+      y: panelY + 14,
+    },
+    {
+      label: "BATT B · DASH",
+      value: rig.batteries.b,
+      minCost: CONFIG.BATTERY.DRAIN_DASH,
+      color: "#ffb85c",
+      lowColor: "#ff5c77",
+      y: panelY + 46,
+    },
+  ];
+
+  const barW = 192;
+  const barH = 10;
+  const barX = panelX + 16;
+  const blink = 0.55 + 0.45 * Math.sin(state.time * 10);
+
+  for (const g of gauges) {
+    const ratio = Math.max(0, Math.min(1, g.value / CONFIG.BATTERY.MAX));
+    const isLow = g.value < g.minCost;
+    const charging = rig.docked && g.value < CONFIG.BATTERY.MAX;
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.fillStyle = isLow ? `rgba(255, 92, 119, ${blink.toFixed(3)})` : "#b8dcf7";
+    ctx.font = "600 10px 'Consolas', 'Courier New', monospace";
+    ctx.fillText(g.label, barX, g.y - 2);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = isLow ? "#ff6b7d" : charging ? "#7affc6" : "#d9eeff";
+    const chargeTag = charging ? " +" : "";
+    ctx.fillText(`${Math.round(g.value)}%${chargeTag}`, barX + barW, g.y - 2);
+
+    // Track
+    ctx.fillStyle = "rgba(4, 12, 22, 0.9)";
+    ctx.beginPath();
+    ctx.roundRect(barX, g.y, barW, barH, 3);
+    ctx.fill();
+
+    // Fill
+    if (ratio > 0.01) {
+      ctx.fillStyle = isLow ? g.lowColor : g.color;
+      ctx.beginPath();
+      ctx.roundRect(barX + 1, g.y + 1, (barW - 2) * ratio, barH - 2, 2);
+      ctx.fill();
+    }
+
+    // Subtle segment ticks
+    ctx.strokeStyle = "rgba(2, 10, 20, 0.65)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 1; i < 4; i++) {
+      const tx = barX + (barW * i) / 4;
+      ctx.moveTo(tx, g.y);
+      ctx.lineTo(tx, g.y + barH);
+    }
+    ctx.stroke();
+
+    // Frame
+    ctx.strokeStyle = isLow
+      ? `rgba(255, 92, 119, ${(0.45 + blink * 0.45).toFixed(3)})`
+      : "rgba(92, 168, 224, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(barX, g.y, barW, barH, 3);
+    ctx.stroke();
+  }
+
   ctx.restore();
 }
 
@@ -2042,7 +2145,11 @@ function renderRig() {
         (rig.alignTimer / CONFIG.RIG.ALIGN_DURATION) *
         5
       : 0;
-  const rx = rig.x;
+  const rx =
+    rig.x +
+    (rig.batteries.noPowerTimer > 0
+      ? Math.sin(state.time * 80) * 3.5 * (rig.batteries.noPowerTimer / 0.45)
+      : 0);
   const ry = rig.y + bob + alignBounce + rig.recoilY;
 
   renderDockIndicator();
@@ -2459,6 +2566,7 @@ function render() {
   renderRhythmBar();
   ctx.restore();
   renderLockOpenBanner();
+  renderBatteryHud();
   renderStateView();
   renderDebugOverlay();
 }
