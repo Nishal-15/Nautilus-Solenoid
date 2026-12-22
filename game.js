@@ -57,6 +57,16 @@ const CONFIG = {
     PULSE_ACTIVE_DURATION: 0.16,
     PULSE_RECOIL: 7,
   },
+  RHYTHM: {
+    BPM: 96,
+    BAR_WIDTH: 520,
+    BAR_HEIGHT: 56,
+    BAR_BOTTOM_MARGIN: 18,
+    HIT_LINE_RATIO: 0.28, // position from left of bar
+    HIT_WINDOW_BEATS: 0.24, // half-width of highlighted zone in beats
+    VISIBLE_BEATS_AHEAD: 4,
+    VISIBLE_BEATS_BEHIND: 1.2,
+  },
 };
 
 /* =========================================================
@@ -95,6 +105,14 @@ const state = {
   },
   vents: [],
   rig: null,
+  rhythm: {
+    beat: 0,
+    lastWholeBeat: -1,
+    tickFlash: 0,
+    hitFlash: 0,
+    hitFlashColor: "#5ef8ff",
+    activeVentIndex: 0,
+  },
 };
 
 const rig = {
@@ -743,6 +761,45 @@ function updateRig(dt) {
 }
 
 /* =========================================================
+   RHYTHM BAR (BPM + BEAT TIMING + METRONOME)
+   ========================================================= */
+function getBeatsPerSecond() {
+  return CONFIG.RHYTHM.BPM / 60;
+}
+
+function resetRhythm() {
+  state.rhythm.beat = 0;
+  state.rhythm.lastWholeBeat = -1;
+  state.rhythm.tickFlash = 1;
+  state.rhythm.hitFlash = 0;
+  state.rhythm.activeVentIndex = rig.currentVent;
+}
+
+function updateRhythm(dt) {
+  if (state.gameState !== GAME_STATES.PLAYING) {
+    return;
+  }
+
+  // Track which vent's lock pattern is displayed
+  const targetIdx = rig.travelling ? rig.targetVent : rig.currentVent;
+  if (targetIdx !== state.rhythm.activeVentIndex) {
+    state.rhythm.activeVentIndex = targetIdx;
+  }
+
+  state.rhythm.beat += getBeatsPerSecond() * dt;
+
+  const wholeBeat = Math.floor(state.rhythm.beat);
+  if (wholeBeat !== state.rhythm.lastWholeBeat) {
+    state.rhythm.lastWholeBeat = wholeBeat;
+    state.rhythm.tickFlash = 1; // visual metronome tick pulse
+  } else {
+    state.rhythm.tickFlash = Math.max(0, state.rhythm.tickFlash - dt * 4.5);
+  }
+
+  state.rhythm.hitFlash = Math.max(0, state.rhythm.hitFlash - dt * 5);
+}
+
+/* =========================================================
    INPUT
    ========================================================= */
 const input = {
@@ -887,6 +944,7 @@ function update(dt) {
   updateEnvironment(dt);
   updateVents(dt);
   updateRig(dt);
+  updateRhythm(dt);
 }
 
 /* =========================================================
@@ -1793,6 +1851,7 @@ function init() {
   initEnvironment();
   initVents();
   initRig();
+  resetRhythm();
   bindInput();
   state.running = true;
   requestAnimationFrame(loop);
