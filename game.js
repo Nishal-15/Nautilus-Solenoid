@@ -1,6 +1,17 @@
 "use strict";
 
 /* =========================================================
+   GAME STATES
+   ========================================================= */
+const GAME_STATES = Object.freeze({
+  MENU: "MENU",
+  PLAYING: "PLAYING",
+  PAUSED: "PAUSED",
+  WIN: "WIN",
+  LOSE: "LOSE",
+});
+
+/* =========================================================
    CONFIG
    ========================================================= */
 const CONFIG = {
@@ -12,6 +23,9 @@ const CONFIG = {
     bgBottom: "#020812",
     grid: "rgba(72, 168, 255, 0.06)",
     accent: "#4ce6ff",
+    warn: "#ffb84d",
+    danger: "#ff5c77",
+    success: "#5dffb0",
     textPrimary: "#d9eeff",
     textMuted: "#6f92b8",
   },
@@ -27,12 +41,30 @@ const ctx = canvas.getContext("2d");
    STATE
    ========================================================= */
 const state = {
-  mode: "init",
+  gameState: GAME_STATES.MENU,
+  stateTime: 0,
   time: 0,
   level: 1,
   lastTimestamp: 0,
   running: false,
+  debug: {
+    showFps: false,
+    fps: 0,
+    dtMs: 0,
+    frameCount: 0,
+    fpsTimer: 0,
+  },
 };
+
+function setGameState(nextState) {
+  if (!Object.values(GAME_STATES).includes(nextState)) {
+    console.warn(`Invalid gameState: ${nextState}`);
+    return;
+  }
+  if (state.gameState === nextState) return;
+  state.gameState = nextState;
+  state.stateTime = 0;
+}
 
 /* =========================================================
    INPUT
