@@ -107,6 +107,13 @@ const state = {
   },
   vents: [],
   rig: null,
+  lockBanner: {
+    text: "",
+    subtext: "",
+    timer: 0,
+    duration: 1.8,
+  },
+  lockSparks: [],
   rhythm: {
     beat: 0,
     lastWholeBeat: -1,
@@ -502,6 +509,8 @@ function initVents() {
           target: v,
           state: 0, // 0 = retracted, 1 = extended
           ext: 0,
+          vel: 0, // spring velocity for mechanical bounce
+          seatFlash: 0,
           matched: false,
         })),
         activePin: 0,
@@ -522,12 +531,37 @@ function resetVentLockProgress(vent, withBuzz) {
   lock.lastScoredBeat = -1;
   for (const pin of lock.pins) {
     pin.state = 0;
+    pin.vel = 0;
+    pin.seatFlash = 0;
     pin.matched = false;
   }
   if (withBuzz) {
     lock.buzzTimer = 0.28;
     state.shake = Math.max(state.shake, 5.5);
   }
+}
+
+function spawnLockSparks(x, y, color) {
+  for (let i = 0; i < 12; i++) {
+    const angle = -Math.PI + Math.random() * Math.PI * 2;
+    const speed = 40 + Math.random() * 95;
+    state.lockSparks.push({
+      x,
+      y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - 20,
+      radius: 1.5 + Math.random() * 2.2,
+      color,
+      life: 0,
+      maxLife: 0.32 + Math.random() * 0.24,
+    });
+  }
+}
+
+function triggerLockOpenBanner(vent) {
+  state.lockBanner.text = "LOCK OPEN";
+  state.lockBanner.subtext = `VENT 0${vent.lockIndex + 1} SEAL DISENGAGED`;
+  state.lockBanner.timer = state.lockBanner.duration;
 }
 
 function setVentLockUnlocked(vent, unlocked) {
@@ -539,14 +573,17 @@ function setVentLockUnlocked(vent, unlocked) {
     for (const pin of vent.lock.pins) {
       pin.matched = true;
       pin.state = pin.target;
+      pin.seatFlash = 1;
     }
+    const mouthY = vent.y - vent.height * 0.48;
+    spawnLockSparks(vent.x, mouthY - 30, "#4dff9e");
+    triggerLockOpenBanner(vent);
   } else {
     resetVentLockProgress(vent, false);
   }
 }
 
 function updateVents(dt) {
-  const pinEase = Math.min(dt * 12, 1);
   for (const vent of state.vents) {
     for (const b of vent.bubbles) {
       b.offsetY += b.speed * dt;
@@ -556,12 +593,11 @@ function updateVents(dt) {
       }
     }
 
-    // Animate pin extensions & lock open animation
+    // Animate pin extensions (damped spring for crisp mechanical slam/retract)
     const lock = vent.lock;
     if (lock) {
       if (vent.unlocked && !lock.unlocked) {
-        lock.unlocked = true;
-        lock.flash = 1;
+        setVentLockUnlocked(vent, true);
       }
 
       const openTarget = lock.unlocked ? 1 : 0;
@@ -571,9 +607,31 @@ function updateVents(dt) {
 
       for (const pin of lock.pins) {
         const targetExt = lock.unlocked ? 0 : pin.state;
-        pin.ext += (targetExt - pin.ext) * pinEase;
+        const stiffness = 220;
+        const damping = 18;
+        const force = (targetExt - pin.ext) * stiffness - pin.vel * damping;
+        pin.vel += force * dt;
+        pin.ext += pin.vel * dt;
+        pin.ext = Math.max(-0.18, Math.min(1.22, pin.ext));
+        pin.seatFlash = Math.max(0, pin.seatFlash - dt * 3.8);
       }
     }
+  }
+
+  for (let i = state.lockSparks.length - 1; i >= 0; i--) {
+    const s = state.lockSparks[i];
+    s.life += dt;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.vx *= 0.92;
+    s.vy += 120 * dt;
+    if (s.life >= s.maxLife) {
+      state.lockSparks.splice(i, 1);
+    }
+  }
+
+  if (state.lockBanner.timer > 0) {
+    state.lockBanner.timer = Math.max(0, state.lockBanner.timer - dt);
   }
 
   state.shake = Math.max(0, state.shake - dt * 22);
@@ -891,12 +949,21 @@ function judgePulse(chamberIndex) {
   state.rhythm.hitFlashColor = color;
   state.rhythm.stats[timingGrade === "PERFECT" ? "perfect" : "good"] += 1;
 
-  // Advance pin-lock sequence
-  const pin = lock.pins[lock.activePin];
+  // Advance pin-lock sequence with mechanical spring kick & spark
+  const pinIdx = lock.activePin;
+  const pin = lock.pins[pinIdx];
   if (pin) {
     pin.state = pin.target;
+    pin.vel = pin.target === 1 ? 8.5 : -6.5; // crisp mechanical kick
+    pin.seatFlash = 1;
     pin.matched = true;
     lock.activePin += 1;
+
+    const pinCount = lock.pins.length;
+    const pinSpacing = 14;
+    const startX = vent.x - ((pinCount - 1) * pinSpacing) * 0.5;
+    const mouthY = vent.y - vent.height * 0.48;
+    spawnLockSparks(startX + pinIdx * pinSpacing, mouthY - 30, pin.target === 1 ? "#5ef8ff" : "#ffb85c");
   }
 
   spawnJudgementPopup(
