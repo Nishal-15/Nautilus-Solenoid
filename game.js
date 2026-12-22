@@ -53,6 +53,9 @@ const CONFIG = {
     TRAVEL_MIN_DURATION: 0.34,
     ALIGN_DURATION: 0.55,
     CLICK_RADIUS: 58,
+    PULSE_COOLDOWN: 0.26,
+    PULSE_ACTIVE_DURATION: 0.16,
+    PULSE_RECOIL: 7,
   },
 };
 
@@ -111,10 +114,12 @@ const rig = {
   thrusterBurst: 0,
   hull: CONFIG.RIG.MAX_HULL,
   chambers: [
-    { side: "left", energized: false, glow: 0, plungerExt: 0 },
-    { side: "right", energized: false, glow: 0, plungerExt: 0 },
+    { side: "left", energized: false, glow: 0, plungerExt: 0, cooldown: 0, activeTimer: 0, flash: 0 },
+    { side: "right", energized: false, glow: 0, plungerExt: 0, cooldown: 0, activeTimer: 0, flash: 0 },
   ],
   ballastParticles: [],
+  pulseEffects: [],
+  recoilY: 0,
 };
 state.rig = rig;
 
@@ -544,10 +549,58 @@ function initRig() {
   rig.thrusterBurst = 0;
   rig.hull = CONFIG.RIG.MAX_HULL;
   rig.chambers = [
-    { side: "left", energized: false, glow: 0, plungerExt: 0 },
-    { side: "right", energized: false, glow: 0, plungerExt: 0 },
+    { side: "left", energized: false, glow: 0, plungerExt: 0, cooldown: 0, activeTimer: 0, flash: 0 },
+    { side: "right", energized: false, glow: 0, plungerExt: 0, cooldown: 0, activeTimer: 0, flash: 0 },
   ];
   rig.ballastParticles = [];
+  rig.pulseEffects = [];
+  rig.recoilY = 0;
+}
+
+function getChamberWorldPos(chamberIndex) {
+  const side = chamberIndex === 0 ? -1 : 1;
+  return {
+    x: rig.x + side * CONFIG.RIG.CHAMBER_OFFSET_X,
+    y: rig.y + 38,
+  };
+}
+
+function firePulse(chamberIndex) {
+  if (!canInteract()) return false;
+  const ch = rig.chambers[chamberIndex];
+  if (!ch || ch.cooldown > 0) return false;
+
+  ch.cooldown = CONFIG.RIG.PULSE_COOLDOWN;
+  ch.activeTimer = CONFIG.RIG.PULSE_ACTIVE_DURATION;
+  ch.energized = true;
+  ch.glow = 1;
+  ch.plungerExt = 1; // instant slam
+  ch.flash = 1;
+  rig.recoilY = -CONFIG.RIG.PULSE_RECOIL;
+
+  const pos = getChamberWorldPos(chamberIndex);
+  const color = chamberIndex === 0 ? "#5ef8ff" : "#ffb85c";
+  const bolts = Array.from({ length: 5 }, () => {
+    const baseAngle = Math.random() * Math.PI * 2;
+    return {
+      angle: baseAngle,
+      len: 20 + Math.random() * 18,
+      jitter: (Math.random() - 0.5) * 14,
+    };
+  });
+
+  rig.pulseEffects.push({
+    x: pos.x,
+    y: pos.y,
+    chamberIndex,
+    color,
+    life: 0,
+    maxLife: 0.36,
+    maxRadius: 68,
+    bolts,
+  });
+
+  return true;
 }
 
 function canInteract() {
@@ -615,9 +668,30 @@ function spawnBallastBurst(x, y) {
 function updateRig(dt) {
   const ease = Math.min(dt * 10, 1);
   for (const ch of rig.chambers) {
+    if (ch.cooldown > 0) {
+      ch.cooldown = Math.max(0, ch.cooldown - dt);
+    }
+    if (ch.activeTimer > 0) {
+      ch.activeTimer = Math.max(0, ch.activeTimer - dt);
+      ch.energized = true;
+    } else {
+      ch.energized = false;
+    }
+    ch.flash = Math.max(0, ch.flash - dt * 5.2);
+
     const targetGlow = ch.energized ? 1 : 0;
     ch.glow += (targetGlow - ch.glow) * ease;
-    ch.plungerExt += (targetGlow - ch.plungerExt) * ease;
+    ch.plungerExt += (targetGlow - ch.plungerExt) * (ch.energized ? Math.min(dt * 28, 1) : ease);
+  }
+
+  rig.recoilY += (0 - rig.recoilY) * Math.min(dt * 16, 1);
+
+  for (let i = rig.pulseEffects.length - 1; i >= 0; i--) {
+    const fx = rig.pulseEffects[i];
+    fx.life += dt;
+    if (fx.life >= fx.maxLife) {
+      rig.pulseEffects.splice(i, 1);
+    }
   }
 
   if (rig.travelling) {
@@ -723,6 +797,12 @@ function handleKeyDown(e) {
       } else if (e.code === "ArrowRight" || e.code === "KeyD") {
         e.preventDefault();
         stepVent(1);
+      } else if (e.code === "Space") {
+        e.preventDefault();
+        firePulse(0);
+      } else if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
+        e.preventDefault();
+        firePulse(1);
       }
     }
   }
@@ -748,17 +828,28 @@ function bindInput() {
     input.mouse.y = pos.y;
   });
 
+  canvas.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+  });
+
   canvas.addEventListener("mousedown", (e) => {
+    const pos = toCanvasCoords(e.clientX, e.clientY);
+    input.mouse.x = pos.x;
+    input.mouse.y = pos.y;
+
     if (e.button === 0) {
       input.mouse.down = true;
-      const pos = toCanvasCoords(e.clientX, e.clientY);
-      input.mouse.x = pos.x;
-      input.mouse.y = pos.y;
       if (state.gameState === GAME_STATES.PLAYING && !rig.travelling) {
         const ventIdx = findVentAt(pos.x, pos.y);
-        if (ventIdx !== -1) {
+        if (ventIdx !== -1 && ventIdx !== rig.currentVent) {
           startTravelToVent(ventIdx);
+        } else {
+          firePulse(0);
         }
+      }
+    } else if (e.button === 2) {
+      if (state.gameState === GAME_STATES.PLAYING && !rig.travelling) {
+        firePulse(1);
       }
     }
   });
