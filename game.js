@@ -341,6 +341,55 @@ function initEnvironment() {
   }));
 
   state.env.seabed = buildSeabedCanvas();
+
+  // Light rays descending from above
+  const rayRng = createSeededRng(4049);
+  state.env.lightRays = Array.from({ length: CONFIG.ENV.LIGHT_RAY_COUNT }, (_, i) => ({
+    x: 110 + i * 145 + (rayRng() - 0.5) * 60,
+    topWidth: 42 + rayRng() * 54,
+    bottomWidth: 120 + rayRng() * 110,
+    skew: -48 + rayRng() * 96,
+    alpha: 0.045 + rayRng() * 0.055,
+    speed: 0.25 + rayRng() * 0.35,
+    phase: rayRng() * Math.PI * 2,
+    length: 390 + rayRng() * 190,
+  }));
+
+  // Drifting marine-snow particles
+  const snowRng = createSeededRng(7717);
+  state.env.marineSnow = Array.from({ length: CONFIG.ENV.SNOW_COUNT }, () => ({
+    x: snowRng() * CONFIG.WIDTH,
+    y: snowRng() * CONFIG.HEIGHT,
+    radius: 0.8 + snowRng() * 2.1,
+    speedY: 7 + snowRng() * 18,
+    driftAmp: 6 + snowRng() * 14,
+    driftFreq: 0.35 + snowRng() * 0.75,
+    phase: snowRng() * Math.PI * 2,
+    alpha: 0.16 + snowRng() * 0.48,
+  }));
+}
+
+function updateEnvironment(dt) {
+  // Subtle camera parallax easing toward mouse + gentle trench sway
+  const targetX =
+    ((input.mouse.x / CONFIG.WIDTH) - 0.5) * CONFIG.ENV.PARALLAX_DRIFT * 2 +
+    Math.sin(state.time * 0.25) * 4;
+  const targetY = ((input.mouse.y / CONFIG.HEIGHT) - 0.5) * 4;
+  const ease = Math.min(dt * 3, 1);
+  state.camera.x += (targetX - state.camera.x) * ease;
+  state.camera.y += (targetY - state.camera.y) * ease;
+
+  for (const p of state.env.marineSnow) {
+    p.y += p.speedY * dt;
+    p.x += Math.sin(state.time * p.driftFreq + p.phase) * p.driftAmp * dt;
+
+    if (p.y > CONFIG.HEIGHT + 6) {
+      p.y = -6;
+      p.x = (p.x + 137) % CONFIG.WIDTH;
+    }
+    if (p.x < -8) p.x += CONFIG.WIDTH + 16;
+    if (p.x > CONFIG.WIDTH + 8) p.x -= CONFIG.WIDTH + 16;
+  }
 }
 
 /* =========================================================
@@ -450,31 +499,74 @@ function update(dt) {
   }
 
   state.time += dt;
+  updateEnvironment(dt);
 }
 
 /* =========================================================
    RENDER
    ========================================================= */
-function renderBackground() {
-  const grad = ctx.createLinearGradient(0, 0, 0, CONFIG.HEIGHT);
-  grad.addColorStop(0, CONFIG.COLORS.bgTop);
-  grad.addColorStop(1, CONFIG.COLORS.bgBottom);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+function renderLightRays() {
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
 
-  ctx.strokeStyle = CONFIG.COLORS.grid;
-  ctx.lineWidth = 1;
-  const step = 48;
-  ctx.beginPath();
-  for (let x = step; x < CONFIG.WIDTH; x += step) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, CONFIG.HEIGHT);
+  for (const ray of state.env.lightRays) {
+    const sway = Math.sin(state.time * ray.speed + ray.phase) * 28;
+    const shimmer = 0.72 + 0.28 * Math.sin(state.time * ray.speed * 1.4 + ray.phase);
+    const xTop = ray.x + sway - state.camera.x * 0.15;
+    const xBot = xTop + ray.skew;
+
+    const grad = ctx.createLinearGradient(xTop, 0, xBot, ray.length);
+    grad.addColorStop(0, `rgba(110, 215, 255, ${(ray.alpha * shimmer).toFixed(4)})`);
+    grad.addColorStop(0.55, `rgba(58, 152, 220, ${(ray.alpha * shimmer * 0.38).toFixed(4)})`);
+    grad.addColorStop(1, "rgba(20, 80, 140, 0)");
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(xTop - ray.topWidth * 0.5, 0);
+    ctx.lineTo(xTop + ray.topWidth * 0.5, 0);
+    ctx.lineTo(xBot + ray.bottomWidth * 0.5, ray.length);
+    ctx.lineTo(xBot - ray.bottomWidth * 0.5, ray.length);
+    ctx.closePath();
+    ctx.fill();
   }
-  for (let y = step; y < CONFIG.HEIGHT; y += step) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(CONFIG.WIDTH, y);
+
+  ctx.restore();
+}
+
+function renderMarineSnow() {
+  ctx.save();
+  for (const p of state.env.marineSnow) {
+    const px = p.x - state.camera.x * (p.radius * 0.18);
+    ctx.fillStyle = `rgba(195, 232, 255, ${p.alpha.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(px, p.y, p.radius, 0, Math.PI * 2);
+    ctx.fill();
   }
-  ctx.stroke();
+  ctx.restore();
+}
+
+function renderBackground() {
+  if (state.env.backdrop) {
+    ctx.drawImage(state.env.backdrop, 0, 0);
+  }
+
+  renderLightRays();
+
+  // 3 pre-rendered parallax layers of trench walls & rock silhouettes
+  for (const layer of state.env.parallaxLayers) {
+    const ox = -state.camera.x * layer.factor;
+    const oy = -state.camera.y * layer.factor * 0.5;
+    ctx.drawImage(layer.canvas, ox, oy);
+  }
+
+  // Seabed floor anchored along the bottom
+  if (state.env.seabed) {
+    const sx = -state.camera.x * 0.9;
+    const sy = CONFIG.HEIGHT - state.env.seabed.height + 6;
+    ctx.drawImage(state.env.seabed, sx, sy);
+  }
+
+  renderMarineSnow();
 }
 
 function renderStateView() {
@@ -594,6 +686,7 @@ function loop(timestamp) {
 }
 
 function init() {
+  initEnvironment();
   bindInput();
   state.running = true;
   requestAnimationFrame(loop);
